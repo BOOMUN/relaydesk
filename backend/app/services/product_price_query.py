@@ -2911,11 +2911,11 @@ def query_product_price_catalog(
                 "请在购买链接核实当前价格。"
             )
     elif language == "en":
-        lines.append(f"\nSynced: {local:%Y-%m-%d %H:%M} ({settings.knowledge_sync_timezone}). Final checkout price prevails.")
+        lines.append("\nFinal checkout price prevails.")
     elif language == "zh-TW":
-        lines.append(f"\n同步時間：{local:%Y-%m-%d %H:%M}（{settings.knowledge_sync_timezone}）。最終以訂單確認價格為準。")
+        lines.append("\n實際以下單頁面為準。")
     else:
-        lines.append(f"\n同步时间：{local:%Y-%m-%d %H:%M}（{settings.knowledge_sync_timezone}）。最终以订单确认价格为准。")
+        lines.append("\n实际以下单页面为准。")
     if has_more:
         if language == "en":
             lines.append("\nReply “next page” to see more.")

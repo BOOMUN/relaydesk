@@ -360,6 +360,7 @@ def test_graph_uses_prebuilt_tool_node_and_hides_injected_runtime() -> None:
         "query_product_prices": {"query"},
         "lookup_customer_order": {"order_reference"},
         "get_vip_plan": set(),
+        "ask_customer": {"question"},
         "transfer_to_human": {"reason"},
     }
 

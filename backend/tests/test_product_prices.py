@@ -729,7 +729,7 @@ def test_out_of_scope_questions_trigger_real_handoff_before_model(
 
     assert all(result.route == "handoff" for result in results)
     assert all(result.handoff is True for result in results)
-    assert all(result.answer == "這邊給你轉接人工客服，請稍後" for result in results)
+    assert all(result.answer == "這個問題我幫你轉給同事跟進，客服會盡快回覆你，請稍等。" for result in results)
 
 
 def test_camera_category_aliases_return_structured_rental_products(

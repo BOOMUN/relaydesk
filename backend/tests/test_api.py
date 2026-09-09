@@ -275,7 +275,7 @@ def test_order_tool_and_human_handoff(authenticated_client: TestClient):
     assert payload["conversation"]["ai_enabled"] is False
     assert payload["conversation"]["priority"] == "high"
     assert payload["conversation"]["status"] == "pending"
-    assert payload["conversation"]["messages"][-1]["body"] == "这边给你转接人工客服，请稍后"
+    assert payload["conversation"]["messages"][-1]["body"] == "这个问题我帮你转给同事跟进，客服会尽快回复你，请稍等。"
 
     message_count = len(payload["conversation"]["messages"])
     follow_up = authenticated_client.post(
@@ -464,12 +464,12 @@ def test_human_handoff_paraphrases_use_fixed_reply_and_pending_queue(
     authenticated_client: TestClient,
 ):
     cases = (
-        ("麻烦帮我找客服处理", "这边给你转接人工客服，请稍后"),
-        ("不要机器人，让人来处理", "这边给你转接人工客服，请稍后"),
-        ("我想聯絡客服人員處理", "這邊給你轉接人工客服，請稍後"),
+        ("麻烦帮我找客服处理", "这个问题我帮你转给同事跟进，客服会尽快回复你，请稍等。"),
+        ("不要机器人，让人来处理", "这个问题我帮你转给同事跟进，客服会尽快回复你，请稍等。"),
+        ("我想聯絡客服人員處理", "這個問題我幫你轉給同事跟進，客服會盡快回覆你，請稍等。"),
         (
             "Could I speak to a support representative?",
-            "I am transferring you to a human support agent now. Please wait a moment.",
+            "I am passing this to a colleague who will follow up with you shortly.",
         ),
     )
     for index, (body, expected_reply) in enumerate(cases, start=20):
