@@ -3,8 +3,10 @@
 Design rules for this module:
 
 - Only official harness capabilities are used: ``create_deep_agent`` tools,
-  ``interrupt()`` for customer questions, ``SqliteSaver`` checkpoints for
-  cross-turn state, and a ``DeepAgentState`` extension for the order form.
+  ``SubAgentMiddleware`` specialists, ``SummarizationMiddleware`` context
+  compression, ``interrupt()`` for customer questions, ``SqliteSaver``
+  checkpoints for cross-turn state, ``SqliteStore`` for cross-conversation
+  customer memory, and a ``DeepAgentState`` extension for the order form.
   No home-grown skill or routing frameworks.
 - ``run()`` keeps the platform contract: it returns an :class:`AgentResult`,
   never raises for model problems, and never executes business actions
@@ -14,18 +16,23 @@ Design rules for this module:
 """
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Any
 
 from deepagents import create_deep_agent
+from deepagents.backends import StateBackend
 from deepagents.graph import DeepAgentState
+from deepagents.middleware import SummarizationMiddleware
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.store.sqlite import SqliteStore
 from langgraph.types import Command, interrupt
 from langgraph.prebuilt import ToolRuntime
 from sqlalchemy.orm import Session
@@ -38,6 +45,11 @@ from .product_price_query import build_product_price_tool
 AI_OUTBOUND_LANGUAGE = "zh-TW"
 
 _SUPPORTED_LANGUAGES = {"zh-CN", "zh-TW", "en"}
+_SUMMARIZATION_TRIGGER_TOKENS = 6_000
+_SUMMARIZATION_KEEP_MESSAGES = 20
+_MEMORY_ITEM_KEY = "preferences"
+
+_logger = logging.getLogger(__name__)
 
 # The order form the agent fills in one field at a time (基础四件套).
 ORDER_FIELDS: tuple[tuple[str, str], ...] = (
@@ -64,8 +76,10 @@ _BEHAVIOR_RULES = """
   速遞需至少三個工作天前落單,時間緊的客戶要提醒。
 - 缺少哪個字段,就用 ask_customer 問哪個字段;客戶已回答過的不要重複問。
 - 四個字段齊了之後,用一段話跟客戶核對全部信息。
-- 報價前必須用 search_product_prices 查實時目錄價格,禁止憑記憶報價。
-- 政策、取還機、故障類問題先用 search_knowledge 查知識庫。
+- 報價前優先把任務派給 pricing_specialist,並等它返回實時目錄價格;
+  禁止憑記憶報價。
+- 政策、取還機、故障類問題優先把任務派給 general-purpose 查知識庫。
+- 兩個專員都不能直接接觸客戶;你負責整理它們的結果並繼續對話。
 - 客戶消息含糊或像打錯字時,用 ask_customer 確認,不要猜。
   例如客戶輸入「essim」時,應問「您是想咨詢 eSIM 嗎?」,
   客戶確認後再按 eSIM 繼續處理;不要直接轉人工。
@@ -176,10 +190,18 @@ def normalize_outbound_text(answer: str, *, language: str | None = None) -> str:
     return answer
 
 
+def _merge_order_form(
+    current: dict[str, str] | None, update: dict[str, str] | None
+) -> dict[str, str]:
+    """Merge concurrent field writes instead of rejecting the graph step."""
+
+    return {**(current or {}), **(update or {})}
+
+
 class CustomerServiceState(DeepAgentState, total=False):
     """Deep agent state plus the order form being collected."""
 
-    order_form: dict[str, str]
+    order_form: Annotated[dict[str, str], _merge_order_form]
     handoff_reason: str | None
 
 
@@ -228,11 +250,9 @@ def _build_tools(db: Session, tenant_id: int, language: str) -> list[Any]:
                     ]
                 }
             )
-        form = dict(runtime.state.get("order_form") or {})
-        form[field] = value
         return Command(
             update={
-                "order_form": form,
+                "order_form": {field: value},
                 "messages": [
                     ToolMessage(f"已记录 {field} = {value}", tool_call_id=tool_call_id)
                 ],
@@ -265,6 +285,78 @@ def _build_tools(db: Session, tenant_id: int, language: str) -> list[Any]:
     ]
 
 
+def _build_subagents(
+    db: Session, tenant_id: int, language: str, model: Any
+) -> list[dict[str, Any]]:
+    """Retrieval-only specialists; the main agent keeps the customer voice."""
+
+    # The knowledge specialist uses Deep Agents' reserved general-purpose name.
+    # This disables the unconstrained default subagent while keeping the actual
+    # description and tools tightly scoped to verified knowledge retrieval.
+    tools = {item.name: item for item in _build_tools(db, tenant_id, language)}
+    return [
+        {
+            "name": "general-purpose",
+            "description": (
+                "Knowledge specialist for policies, pickup/return rules, and "
+                "troubleshooting."
+            ),
+            "model": model,
+            "tools": [tools["search_knowledge"]],
+            "system_prompt": (
+                "你是一次性知識檢索專員,只服務主客服,不直接面對客戶。"
+                "用 search_knowledge 查證實資料,只返回與任務相關的結論和依據;"
+                "沒有資料就明確說沒有找到,不要猜測,不要反問客戶。"
+            ),
+        },
+        {
+            "name": "pricing_specialist",
+            "description": (
+                "Pricing specialist for live product prices, surcharges, and totals."
+            ),
+            "model": model,
+            "tools": [tools["search_product_prices"]],
+            "system_prompt": (
+                "你是一次性報價檢索專員,只服務主客服,不直接面對客戶。"
+                "必須用 search_product_prices 查實時價格,清楚列出單價、加費和計算假設;"
+                "不要憑記憶報價,不要反問客戶。"
+            ),
+        },
+    ]
+
+
+def _approximate_token_count(messages: list[Any]) -> int:
+    """Stable, dependency-free context estimate for all message shapes."""
+
+    def content_size(content: Any) -> int:
+        if isinstance(content, str):
+            return len(content)
+        if isinstance(content, list):
+            return sum(
+                len(str(block.get("text", "")))
+                for block in content
+                if isinstance(block, dict)
+            )
+        return len(str(content))
+
+    total = 0
+    for message in messages:
+        total += 8 + content_size(getattr(message, "content", ""))
+        for call in getattr(message, "tool_calls", None) or []:
+            total += len(str(call.get("args", "")))
+    return total
+
+
+def _summarization_middleware(model: Any) -> SummarizationMiddleware:
+    return SummarizationMiddleware(
+        model=model,
+        backend=StateBackend(),
+        trigger=("tokens", _SUMMARIZATION_TRIGGER_TOKENS),
+        keep=("messages", _SUMMARIZATION_KEEP_MESSAGES),
+        token_counter=_approximate_token_count,
+    )
+
+
 _model: Any = None
 _model_ready = False
 
@@ -294,6 +386,7 @@ def _get_model() -> Any:
 
 
 _checkpointer: Any = None
+_store: Any = None
 
 
 def _get_checkpointer() -> Any:
@@ -309,11 +402,32 @@ def _get_checkpointer() -> Any:
     return _checkpointer
 
 
+def _get_store() -> Any:
+    """Shared durable cross-session customer memory store."""
+
+    global _store
+    if _store is None:
+        path = Path("data/langgraph_store.db")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        connection = sqlite3.connect(path, check_same_thread=False)
+        _store = SqliteStore(connection)
+        _store.setup()
+        # SqliteStore.setup() can leave an implicit migration transaction on
+        # some Python/SQLite combinations. Commit it before serving requests.
+        connection.commit()
+    return _store
+
+
 def reset_engine_for_tests() -> None:
-    global _model, _model_ready, _checkpointer
+    global _model, _model_ready, _checkpointer, _store
     _model = None
     _model_ready = False
     _checkpointer = None
+    if _store is not None:
+        connection = getattr(_store, "conn", None)
+        if connection is not None:
+            connection.close()
+    _store = None
 
 
 def _history_messages(history: list[dict[str, str]]) -> list[Any]:
@@ -342,12 +456,83 @@ def _message_text(content: Any) -> str:
     return ""
 
 
-def _system_prompt(profile: dict[str, Any] | None, language: str) -> str:
+def _memory_namespace(
+    tenant_id: int, customer_phone: str, conversation_id: int
+) -> tuple[str, ...]:
+    """Use phone identity when available, otherwise a stable conversation key."""
+
+    identifier = re.sub(r"[^0-9A-Za-z+]", "", customer_phone or "")
+    if not identifier:
+        identifier = f"conversation-{conversation_id}"
+    return ("customer-memory", str(tenant_id), identifier)
+
+
+def _load_customer_memory(store: Any, namespace: tuple[str, ...]) -> dict[str, Any]:
+    try:
+        item = store.get(namespace, _MEMORY_ITEM_KEY)
+        if item is not None and isinstance(item.value, dict):
+            return dict(item.value)
+    except Exception:
+        _logger.warning("Could not load customer memory", exc_info=True)
+    return {}
+
+
+def _memory_prompt(memory: dict[str, Any]) -> str:
+    labels = dict(ORDER_FIELDS)
+    last_order = memory.get("last_order")
+    if not isinstance(last_order, dict):
+        return ""
+    details = [
+        f"{labels[field]}={last_order[field]}"
+        for field, _ in ORDER_FIELDS
+        if last_order.get(field)
+    ]
+    if not details:
+        return ""
+    return (
+        "\n老客戶上次資料(僅供參考,必須重新向客戶確認):"
+        + ";".join(details)
+    )
+
+
+def _save_customer_memory(
+    store: Any, namespace: tuple[str, ...], order_form: dict[str, Any]
+) -> None:
+    if not any(order_form.get(field) for field, _ in ORDER_FIELDS):
+        return
+
+    memory = _load_customer_memory(store, namespace)
+    last_order = {
+        field: str(order_form[field])
+        for field, _ in ORDER_FIELDS
+        if order_form.get(field)
+    }
+    previous = memory.get("last_order")
+    if isinstance(previous, dict):
+        last_order = {
+            **{str(key): str(value) for key, value in previous.items()},
+            **last_order,
+        }
+    memory["last_order"] = last_order
+    memory["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    try:
+        store.put(namespace, _MEMORY_ITEM_KEY, memory)
+    except Exception:
+        _logger.warning("Could not save customer memory", exc_info=True)
+
+
+def _system_prompt(
+    profile: dict[str, Any] | None, language: str, memory: dict[str, Any]
+) -> str:
     base = (
         render_agent_instructions(profile) if profile is not None else _DEFAULT_SYSTEM_PROMPT
     )
     language_names = {"zh-CN": "简体中文", "zh-TW": "繁體中文", "en": "English"}
-    return f"{base}{_BEHAVIOR_RULES}\n請始終用{language_names[language]}回覆。"
+    return (
+        f"{base}{_BEHAVIOR_RULES}{_memory_prompt(memory)}"
+        f"\n請始終用{language_names[language]}回覆。"
+    )
 
 
 def run(
@@ -364,7 +549,7 @@ def run(
 ) -> AgentResult:
     """Produce one conversational reply for a customer message."""
 
-    del customer_name, customer_phone  # reserved for future personalization
+    del customer_name  # phone is the durable cross-session memory key.
     language = preferred_language if preferred_language in _SUPPORTED_LANGUAGES else None
     language = language or detect_language(message)
 
@@ -390,12 +575,20 @@ def run(
             agent_profile_version_id=version_id,
         )
 
+    store = _get_store()
+    memory_namespace = _memory_namespace(tenant_id, customer_phone, conversation_id)
+    memory = _load_customer_memory(store, memory_namespace)
+
     agent = create_deep_agent(
         model=model,
         tools=_build_tools(db, tenant_id, language),
-        system_prompt=_system_prompt(profile, language),
+        subagents=_build_subagents(db, tenant_id, language, model),
+        system_prompt=_system_prompt(profile, language, memory),
         state_schema=CustomerServiceState,
         checkpointer=_get_checkpointer(),
+        store=store,
+        middleware=[_summarization_middleware(model)],
+        backend=StateBackend(),
         name="songwifi-customer-service",
     )
     thread_id = f"t{tenant_id}:" + (f"s{session_id}" if session_id else f"c{conversation_id}")
@@ -413,6 +606,7 @@ def run(
         result = agent.invoke(payload, config=config)
     except Exception as exc:
         # Fail closed: a configured but unreachable/broken model hands off.
+        _logger.warning("AI engine run failed", exc_info=True)
         return AgentResult(
             route="handoff",
             answer=_ERROR_ANSWERS[language],
@@ -423,6 +617,8 @@ def run(
         )
 
     interrupted = result.get("__interrupt__")
+    order_form = result.get("order_form") or {}
+    _save_customer_memory(store, memory_namespace, dict(order_form))
     if interrupted:
         value = interrupted[0].value
         question = (
@@ -448,7 +644,6 @@ def run(
             answer = _message_text(item.content)
             break
     handoff_reason = result.get("handoff_reason")
-    order_form = result.get("order_form") or {}
     dialogue_state = {"thread_id": thread_id, "order_form": dict(order_form)}
     if handoff_reason:
         # Consume the one-shot handoff flag so a later turn on the same

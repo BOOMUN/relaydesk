@@ -5,6 +5,7 @@ from langchain_core.language_models.fake_chat_models import BaseChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
 
 from backend.app.database import SessionLocal
 from backend.app.services import ai_engine
@@ -15,6 +16,7 @@ class ScriptedChatModel(BaseChatModel):
 
     responses: list[AIMessage]
     calls: int = 0
+    seen_messages: list[list[object]] = []
 
     @property
     def _llm_type(self) -> str:
@@ -24,6 +26,7 @@ class ScriptedChatModel(BaseChatModel):
         return self
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001, ANN003
+        self.seen_messages.append(list(messages))
         index = min(self.calls, len(self.responses) - 1)
         self.calls += 1
         return ChatResult(generations=[ChatGeneration(message=self.responses[index])])
@@ -33,7 +36,9 @@ class ScriptedChatModel(BaseChatModel):
 def engine(monkeypatch):
     ai_engine.reset_engine_for_tests()
     saver = InMemorySaver()
+    store = InMemoryStore()
     monkeypatch.setattr(ai_engine, "_checkpointer", saver)
+    monkeypatch.setattr(ai_engine, "_store", store)
     yield monkeypatch
     ai_engine.reset_engine_for_tests()
 
@@ -156,3 +161,133 @@ def test_handoff_tool_marks_result(engine):
     assert result.route == "handoff"
     assert result.reason == "客户要求退款"
     assert "退款" in result.answer
+
+
+def test_parallel_order_field_updates_merge(engine):
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "record_order_field",
+                        "args": {"field": "destination", "value": "香港"},
+                        "id": "call_parallel_1",
+                        "type": "tool_call",
+                    },
+                    {
+                        "name": "record_order_field",
+                        "args": {"field": "days", "value": "1天"},
+                        "id": "call_parallel_2",
+                        "type": "tool_call",
+                    },
+                ],
+            ),
+            AIMessage(content="已记录香港和1天。"),
+        ]
+    )
+    engine.setattr(ai_engine, "_get_model", lambda: model)
+    result = _run("我要租香港1天", session_id="t-parallel-form-1")
+
+    assert result.route == "chat"
+    assert result.dialogue_state["order_form"] == {"destination": "香港", "days": "1天"}
+
+
+def test_customer_memory_persists_by_phone_across_conversations(engine):
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "record_order_field",
+                        "args": {"field": "destination", "value": "日本"},
+                        "id": "call_memory_1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "record_order_field",
+                        "args": {"field": "pickup_method", "value": "機場 A02 櫃檯"},
+                        "id": "call_memory_2",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="已記好，謝謝你。"),
+        ]
+    )
+    engine.setattr(ai_engine, "_get_model", lambda: model)
+    _run(
+        "我想去日本，想在機場取機",
+        session_id="t-memory-first",
+        conversation_id=910001,
+        customer_phone="+852 9876 5432",
+    )
+
+    returning_model = ScriptedChatModel(responses=[AIMessage(content="還是照上次安排嗎？")])
+    engine.setattr(ai_engine, "_get_model", lambda: returning_model)
+    result = _run(
+        "我又要租WiFi",
+        session_id="t-memory-second",
+        conversation_id=910002,
+        customer_phone="+852-9876-5432",
+    )
+
+    assert result.route == "chat"
+    system_prompt = str(returning_model.seen_messages[-1][0].content)
+    assert "老客戶上次資料" in system_prompt
+    assert "目的地=日本" in system_prompt
+    assert "取还方式=機場 A02 櫃檯" in system_prompt
+
+
+def test_pricing_subagent_runs_in_isolation_and_main_agent_answers(engine):
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "task",
+                        "args": {
+                            "description": "查日本5天WiFi當前價格和總價",
+                            "subagent_type": "pricing_specialist",
+                        },
+                        "id": "call_task_1",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="日本5天單價HK$150，總價HK$150。"),
+            AIMessage(content="5天價格是HK$150，含機場自取。"),
+        ]
+    )
+    engine.setattr(ai_engine, "_get_model", lambda: model)
+    result = _run("日本5天多少錢？", session_id="t-subagent-1")
+
+    assert result.route == "chat"
+    assert result.answer == "5天價格是HK$150，含機場自取。"
+    assert model.calls == 3
+
+
+def test_long_history_is_summarized_before_the_final_model_call(engine):
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(content="客戶正在租WiFi，已完成身份和行程資料確認。"),
+            AIMessage(content="已幫你續算好。"),
+        ]
+    )
+    engine.setattr(ai_engine, "_get_model", lambda: model)
+    history = [
+        {"role": "user" if index % 2 == 0 else "assistant", "content": f"歷史輪次{index}：" + "細節" * 180}
+        for index in range(40)
+    ]
+    result = _run("繼續", session_id="t-summary-1", history=history)
+
+    assert result.route == "chat"
+    assert result.answer == "已幫你續算好。"
+    assert model.calls == 2
