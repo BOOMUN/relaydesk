@@ -349,7 +349,14 @@ def test_retrieve_does_not_retry_after_rewrite_when_model_is_unavailable(monkeyp
 
 def test_graph_uses_prebuilt_tool_node_and_hides_injected_runtime() -> None:
     graph = support_agent_workflow.graph.get_graph()
-    assert set(graph.nodes) == {"__start__", "agent", "tools", "guard", "__end__"}
+    assert set(graph.nodes) == {
+        "__start__",
+        "agent",
+        "tools",
+        "clarify",
+        "guard",
+        "__end__",
+    }
     assert isinstance(graph.nodes["tools"].data, ToolNode)
     schemas = {
         item.name: set(item.tool_call_schema.model_json_schema()["properties"])

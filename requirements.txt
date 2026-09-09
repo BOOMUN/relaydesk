@@ -21,3 +21,4 @@ numpy>=2.3,<3
 opencc==1.4.1
 fastembed>=0.8,<1
 pytest>=9,<10
+langgraph-checkpoint-sqlite>=2.0.0

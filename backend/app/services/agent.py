@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 import unicodedata
+from pathlib import Path
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -16,8 +18,9 @@ from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.tools import BaseTool, tool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.prebuilt import ToolNode, ToolRuntime
-from langgraph.types import Command
+from langgraph.types import Command, interrupt
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -169,6 +172,9 @@ class SupportState(TypedDict, total=False):
     action_proposals: list[dict[str, object]]
     dialogue_state: DialogueState
     knowledge_only: bool
+    pending_question: dict[str, object] | None
+    clarified_answer: str | None
+    thread_id: str | None
 
 
 @dataclass(slots=True)
@@ -672,6 +678,115 @@ _TECHNICAL_ENGLISH_WORDS = {
     "songwifi",
     "whatsapp",
 }
+
+# Single product/technology tokens do not carry a conversation language by
+# themselves.  A reply such as ``essim`` (a common eSIM typo) after a Chinese
+# clarification must keep the Chinese conversation language.
+_TECHNICAL_FOLLOWUP_TOKENS = {
+    "wifi",
+    "wi",
+    "fi",
+    "esim",
+    "e",
+    "sim",
+    "essim",
+    "fup",
+    "vip",
+    "4g",
+    "5g",
+}
+
+
+def _is_technical_single_token(message: str) -> bool:
+    tokens = re.findall(r"[a-z0-9]+", message.casefold())
+    return bool(tokens) and all(token in _TECHNICAL_FOLLOWUP_TOKENS for token in tokens)
+
+
+def _conversation_language_from_history(history: list[object]) -> str | None:
+    """Derive the active conversation language from recent trusted history."""
+
+    for item in reversed(list(history or [])):
+        content = ""
+        if isinstance(item, dict):
+            content = str(item.get("content") or "")
+        else:
+            content = str(getattr(item, "content", "") or "")
+        content = content.strip()
+        if not content:
+            continue
+        if re.search(r"[\u3400-\u9fff]", content):
+            return _detect_language(content)
+        english_words = [
+            word
+            for word in re.findall(r"[A-Za-z][A-Za-z'-]*", content.casefold())
+            if word not in _TECHNICAL_ENGLISH_WORDS
+        ]
+        if len(english_words) >= 2:
+            return "en"
+    return None
+
+
+def _edit_distance(left: str, right: str) -> int:
+    """Small bounded Levenshtein distance for typo detection."""
+
+    if abs(len(left) - len(right)) > 2:
+        return 3
+    previous = list(range(len(right) + 1))
+    for i, lchar in enumerate(left, 1):
+        current = [i]
+        for j, rchar in enumerate(right, 1):
+            current.append(
+                min(
+                    previous[j] + 1,
+                    current[j - 1] + 1,
+                    previous[j - 1] + (lchar != rchar),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+_PRODUCT_TOKEN_LABELS = {
+    "esim": "eSIM",
+    "wifi": "WiFi",
+    "sim": "SIM",
+}
+
+
+def _exact_product_token(message: str) -> bool:
+    tokens = re.findall(r"[a-z0-9]+", message.casefold())
+    joined = " ".join(tokens)
+    return joined in {
+        "esim",
+        "e sim",
+        "wifi",
+        "wi fi",
+        "sim",
+    }
+
+
+def _canonical_product_typo(message: str) -> str | None:
+    """Return the intended product label for a probable single-token typo."""
+
+    tokens = re.findall(r"[a-z0-9]+", message.casefold())
+    if not tokens or len(tokens) > 2 or _exact_product_token(message):
+        return None
+    for token in tokens:
+        if len(token) < 3:
+            continue
+        for key, label in _PRODUCT_TOKEN_LABELS.items():
+            if _edit_distance(token, key) <= 1:
+                return label
+    return None
+
+
+TYPO_CONFIRM_YES = re.compile(
+    r"(?i)^\s*(?:是|是的|对|对的|正确|没错|好|好的|yes|y|ok)\s*[。.!！]?\s*$"
+)
+TYPO_CONFIRM_NO = re.compile(
+    r"(?i)^\s*(?:不是|不对|不|错|no|n)\s*[。.!！]?\s*$"
+)
+
 
 
 def answer_has_language_mismatch(answer: str, language: str) -> bool:
@@ -1351,6 +1466,9 @@ def _configured_reply_language(
     is used only for messages such as a number or punctuation-only follow-up.
     """
 
+    if _is_technical_single_token(message):
+        if preferred_language in {"zh-CN", "zh-TW", "en"}:
+            return preferred_language
     if re.search(r"[A-Za-z\u3400-\u9fff]", message):
         return _detect_language(message)
     if preferred_language in {"zh-CN", "zh-TW", "en"}:
@@ -2223,6 +2341,13 @@ class SupportAgentWorkflow:
             )
         self.tools = self._build_tools()
         self._tools_by_name = {item.name: item for item in self.tools}
+        checkpoint_path = Path("data/langgraph_checkpoints.db")
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+        checkpoint_conn = sqlite3.connect(
+            checkpoint_path, check_same_thread=False
+        )
+        self.checkpointer = SqliteSaver(checkpoint_conn)
+        self.checkpointer.setup()
         self.graph = self._build_graph()
 
     @staticmethod
@@ -2382,28 +2507,22 @@ class SupportAgentWorkflow:
             context_message = str(
                 state.get("effective_message") or state.get("message") or ""
             ).strip()
-            dialogue_state = normalize_dialogue_state(state.get("dialogue_state"))
-            dialogue_state = set_context(
-                dialogue_state,
-                query=context_message[:1000],
-                intent="pricing" if state.get("forced_intent") == "pricing" else "knowledge",
+            return Command(
+                update={
+                    "pending_question": {
+                        "question": cleaned,
+                        "kind": "open_clarification",
+                        "original_query": context_message[:1000],
+                    },
+                    "messages": [
+                        ToolMessage(
+                            content="clarification requested",
+                            tool_call_id=runtime.tool_call_id or "missing-tool-call-id",
+                        )
+                    ],
+                },
+                goto="clarify",
             )
-            dialogue_state = set_awaiting(
-                dialogue_state,
-                kind="model_clarification",
-                fields=[],
-                prompt_key="",
-                reason="model_clarification",
-            )
-            result = {
-                "answer": cleaned,
-                "reply_parts": [cleaned],
-                "handoff": False,
-                "sources": [],
-                "awaiting_input": "model_clarification",
-                "dialogue_state": dialogue_state,
-            }
-            return self._tool_command(runtime, intent="knowledge", result=result)
 
         @tool("transfer_to_human")
         def transfer_to_human(reason: str, runtime: ToolRuntime) -> Command:
@@ -2442,6 +2561,7 @@ class SupportAgentWorkflow:
                 messages_key="messages",
             ),
         )
+        graph.add_node("clarify", self._clarify)
         graph.add_node("guard", self._guard)
         graph.add_edge(START, "agent")
         graph.add_conditional_edges(
@@ -2449,12 +2569,20 @@ class SupportAgentWorkflow:
             self._route_after_tool_model,
             {"tools": "tools", "guard": "guard"},
         )
-        graph.add_edge("tools", "guard")
+        graph.add_conditional_edges(
+            "tools",
+            self._route_after_tools,
+            {"clarify": "clarify", "guard": "guard"},
+        )
+        graph.add_conditional_edges(
+            "clarify",
+            self._route_after_clarify,
+            {"clarify": "clarify", "agent": "agent"},
+        )
         graph.add_edge("guard", END)
-        # Durable dialogue state and role history are persisted in the database
-        # and passed into each run.  A second process-local checkpoint copy only
-        # grows with old conversations and can replay stale graph messages.
-        return graph.compile()
+        # Native LangGraph persistence powers interrupt()/Command(resume=...)
+        # for customer clarifications; business dialogue_state stays in the DB.
+        return graph.compile(checkpointer=self.checkpointer)
 
     @staticmethod
     def _tool_call(name: str, args: dict[str, object]) -> AIMessage:
@@ -2639,6 +2767,92 @@ class SupportAgentWorkflow:
             return "tools"
         return "guard"
 
+    @staticmethod
+    def _route_after_tools(state: SupportState) -> str:
+        return "clarify" if state.get("pending_question") else "guard"
+
+    @staticmethod
+    def _route_after_clarify(state: SupportState) -> str:
+        return "clarify" if state.get("pending_question") else "agent"
+
+    def _clarify(self, state: SupportState) -> dict:
+        """Native interrupt loop for customer clarification.
+
+        Follows the official "validating human input" pattern: interrupt() is
+        called exactly once per node invocation.  An invalid or typo answer is
+        returned as a new pending_question and the conditional edge routes back
+        here for the next turn, so no interrupt loop is replayed.
+        """
+
+        pending = dict(state.get("pending_question") or {})
+        question = str(pending.get("question") or "").strip()
+        if not question:
+            return {"pending_question": None, "clarified_answer": None}
+        language = str(state.get("language") or "zh-TW")
+        reply_raw = interrupt(
+            {
+                "question": question,
+                "kind": str(pending.get("kind") or "open_clarification"),
+            }
+        )
+        reply = str(reply_raw or "").strip()[:1000]
+        original_query = str(
+            pending.get("original_query")
+            or state.get("effective_message")
+            or state.get("message")
+            or ""
+        ).strip()
+        if not reply:
+            return {"pending_question": pending}
+        canonical = _canonical_product_typo(reply)
+        kind = str(pending.get("kind") or "")
+        if canonical and kind != "typo_confirmation":
+            confirm = (
+                f"Did you mean {canonical}? Please reply yes or no."
+                if language == "en"
+                else f"您是想选择 {canonical} 吗？请回复「是」或「不是」。"
+            )
+            return {
+                "pending_question": {
+                    "question": confirm,
+                    "kind": "typo_confirmation",
+                    "canonical": canonical,
+                    "original_query": original_query[:1000],
+                },
+                "messages": [HumanMessage(content=reply)],
+            }
+        if kind == "typo_confirmation":
+            canonical_value = str(pending.get("canonical") or "")
+            if TYPO_CONFIRM_NO.match(reply):
+                reask = (
+                    "Would you like a WiFi device or an eSIM?"
+                    if language == "en"
+                    else "请问您想选择随身WiFi还是eSIM？"
+                )
+                return {
+                    "pending_question": {
+                        "question": reask,
+                        "kind": "open_clarification",
+                        "original_query": original_query[:1000],
+                    },
+                    "messages": [HumanMessage(content=reply)],
+                }
+            if TYPO_CONFIRM_YES.match(reply) and canonical_value:
+                reply = canonical_value
+        combined_reply = (
+            f"{original_query} {reply}".strip()
+            if original_query and original_query != reply
+            else reply
+        )[:2000]
+        return {
+            "pending_question": None,
+            "clarified_answer": reply,
+            "message": combined_reply,
+            "effective_message": combined_reply,
+            "trusted_price_query": combined_reply,
+            "messages": [HumanMessage(content=reply)],
+        }
+
     @bounded_model_turn
     def run(
         self,
@@ -2657,6 +2871,43 @@ class SupportAgentWorkflow:
         previous_dialogue_state: dict[str, object] | None = None,
     ) -> AgentResult:
         dialogue_state = normalize_dialogue_state(previous_dialogue_state)
+        if preferred_language is None:
+            preferred_language = _conversation_language_from_history(history)
+        # A pending native interrupt must be resumed before any deterministic
+        # pre-graph shortcut can consume the customer's answer.
+        thread_id = str((dialogue_state.get("thread_id") or "")).strip()
+        graph_config = None
+        resume_mode = False
+        if thread_id:
+            graph_config = {"configurable": {"thread_id": thread_id}}
+            try:
+                snapshot = self.graph.get_state(graph_config)
+                resume_mode = bool(snapshot.next)
+            except Exception:
+                resume_mode = False
+        if resume_mode:
+            agent_profile = published_agent_configuration(db, tenant_id)
+            agent_profile_version_id = (
+                int(agent_profile["version_id"])
+                if agent_profile and agent_profile.get("version_id") is not None
+                else None
+            )
+            token = active_db.set(db)
+            try:
+                output = self.graph.invoke(Command(resume=message), graph_config)
+            finally:
+                active_db.reset(token)
+            return self._graph_output_to_result(
+                output,
+                thread_id=thread_id,
+                dialogue_state=dialogue_state,
+                message=message,
+                effective_message=message,
+                preferred_language=preferred_language,
+                agent_profile=agent_profile,
+                agent_profile_version_id=agent_profile_version_id,
+                conversation_id=conversation_id,
+            )
         stored_context = dict(dialogue_state.get("context") or {})
         stored_intent = str(stored_context.get("intent") or "")
         pending_price_reply = bool(
@@ -2909,6 +3160,12 @@ class SupportAgentWorkflow:
             message,
             previous=previous_rental_period,
         )
+        if not thread_id:
+            import uuid as _uuid
+
+            thread_id = f"conv-{conversation_id}-{_uuid.uuid4().hex[:12]}"
+            dialogue_state["thread_id"] = thread_id
+            graph_config = {"configurable": {"thread_id": thread_id}}
         token = active_db.set(db)
         try:
             output = self.graph.invoke(
@@ -2948,9 +3205,65 @@ class SupportAgentWorkflow:
                     "dialogue_state": dialogue_state,
                     "knowledge_only": False,
                 },
-            )
+                    graph_config,
+                )
         finally:
             active_db.reset(token)
+        return self._graph_output_to_result(
+            output,
+            thread_id=thread_id,
+            dialogue_state=dialogue_state,
+            message=message,
+            effective_message=effective_message,
+            preferred_language=preferred_language,
+            agent_profile=agent_profile,
+            agent_profile_version_id=agent_profile_version_id,
+            conversation_id=conversation_id,
+        )
+
+    def _graph_output_to_result(
+        self,
+        output: dict,
+        *,
+        thread_id: str,
+        dialogue_state: DialogueState,
+        message: str,
+        effective_message: str,
+        preferred_language: str | None,
+        agent_profile: dict[str, object] | None,
+        agent_profile_version_id: int | None,
+        conversation_id: int,
+    ) -> AgentResult:
+        """Convert graph output (including interrupts) into an AgentResult."""
+
+        interrupts = (
+            output.get("__interrupt__") if isinstance(output, dict) else None
+        )
+        if interrupts:
+            first = interrupts[0]
+            payload = getattr(first, "value", first)
+            if isinstance(payload, dict):
+                question = str(payload.get("question") or "").strip()
+            else:
+                question = str(payload).strip()
+            if question:
+                dialogue_state["thread_id"] = thread_id
+                language = _configured_reply_language(
+                    message, preferred_language, agent_profile
+                )
+                return AgentResult(
+                    route="knowledge",
+                    answer=question,
+                    reply_parts=[question],
+                    handoff=False,
+                    sources=[],
+                    language=language,
+                    awaiting_input="interrupt",
+                    context_query=effective_message[:1000],
+                    reason="model_clarification_interrupt",
+                    dialogue_state=dict(dialogue_state),
+                    agent_profile_version_id=agent_profile_version_id,
+                )
         handoff = output.get("handoff", False)
         reply_parts = output.get("reply_parts") or [
             output.get("answer", "已轉交人工客服，請稍候。")
@@ -3020,6 +3333,7 @@ class SupportAgentWorkflow:
             dialogue_state=dict(result_dialogue_state),
             trace=trace,
         )
+
 
     def _classify(self, state: SupportState) -> dict:
         fallback = _fallback_classify(state["message"])

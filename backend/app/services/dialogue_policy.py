@@ -27,6 +27,7 @@ class DialogueState(TypedDict, total=False):
     rental_period: dict[str, Any] | None
     pagination: dict[str, Any] | None
     last_tool: str | None
+    thread_id: str | None
 
 
 _LINK_ONLY_PATTERNS = (
@@ -50,6 +51,7 @@ def empty_dialogue_state() -> DialogueState:
         "rental_period": None,
         "pagination": None,
         "last_tool": None,
+        "thread_id": None,
     }
 
 
@@ -101,6 +103,7 @@ def normalize_dialogue_state(value: object) -> DialogueState:
             "total": max(0, int(pagination.get("total", 0) or 0)),
         }
     state["last_tool"] = str(raw.get("last_tool") or "")[:80] or None
+    state["thread_id"] = str(raw.get("thread_id") or "")[:120] or None
     return state
 
 
