@@ -59,6 +59,9 @@ _BEHAVIOR_RULES = """
 - 客戶想租賃或購買產品時,用 record_order_field 逐項記錄四個字段:
   destination(目的地)、days(使用天數)、departure_date(出發日期)、
   pickup_method(取還方式,如機場自取/速遞)。
+- 詢問 pickup_method 時列出真實選項:機場 A02 櫃檯(24 小時)、觀塘辦事處、
+  速遞工商地址(+$10)、速遞住宅/偏遠地址(+$30);
+  速遞需至少三個工作天前落單,時間緊的客戶要提醒。
 - 缺少哪個字段,就用 ask_customer 問哪個字段;客戶已回答過的不要重複問。
 - 四個字段齊了之後,用一段話跟客戶核對全部信息。
 - 報價前必須用 search_product_prices 查實時目錄價格,禁止憑記憶報價。
