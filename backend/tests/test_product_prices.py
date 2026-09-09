@@ -732,6 +732,27 @@ def test_out_of_scope_questions_trigger_real_handoff_before_model(
     assert all(result.answer == "這個問題我幫你轉給同事跟進，客服會盡快回覆你，請稍等。" for result in results)
 
 
+def test_duration_ranges_parse_upper_bound() -> None:
+    """7-8天 style ranges must keep quotation context instead of breaking it."""
+
+    from backend.app.services.product_price_query import resolve_rental_period
+
+    cases = {
+        "7-8天": 8,
+        "7-8日": 8,
+        "7~8天": 8,
+        "7-8 days": 8,
+        "7 to 8 days": 8,
+        "3-4周": 28,
+        "7到8天": 8,
+        "七八天": 8,
+    }
+    for message, expected_days in cases.items():
+        period = resolve_rental_period(message)
+        assert period is not None, message
+        assert period.days == expected_days, (message, period.days)
+
+
 def test_camera_category_aliases_return_structured_rental_products(
     authenticated_client: TestClient,
 ):

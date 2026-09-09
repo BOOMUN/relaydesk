@@ -347,6 +347,99 @@ def test_retrieve_does_not_retry_after_rewrite_when_model_is_unavailable(monkeyp
     ) == "generate"
 
 
+def test_artificial_intelligence_is_not_a_handoff_request() -> None:
+    """人工智能 contains 人工 but must never trigger the human-agent shortcut."""
+
+    from backend.app.services.agent import _is_explicit_handoff_request
+
+    assert _is_explicit_handoff_request("帮我写一篇关于人工智能的作文") is False
+    assert _is_explicit_handoff_request("人工智能会取代客服吗") is False
+    assert _is_explicit_handoff_request("转人工") is True
+    assert _is_explicit_handoff_request("我要人工") is True
+    assert _is_explicit_handoff_request("人工") is True
+
+
+def test_product_typo_detection_candidates() -> None:
+    """essim should resolve to eSIM so the clarify node can confirm it."""
+
+    from backend.app.services.agent import _canonical_product_typo
+
+    assert _canonical_product_typo("essim") == "eSIM"
+    assert _canonical_product_typo("esim") is None
+    assert _canonical_product_typo("wifi") is None
+    assert _canonical_product_typo("帮我写作文") is None
+
+
+def test_bare_price_followup_reuses_stored_pricing_context(
+    authenticated_client,
+) -> None:
+    """要多少钱 after a quote must reuse destination/product/days context."""
+
+    from fastapi.testclient import TestClient  # noqa: F401
+
+    from backend.app.database import SessionLocal
+    from backend.app.services.agent import support_agent_workflow
+    from backend.app.services.product_price_ingestion import persist_product_catalog
+    from backend.tests.test_product_prices import create_source, sample_product
+
+    del authenticated_client
+    source_id = create_source()
+    with SessionLocal() as db:
+        source = db.get(
+            __import__(
+                "backend.app.models", fromlist=["ProductPriceSource"]
+            ).ProductPriceSource,
+            source_id,
+        )
+        persist_product_catalog(
+            db,
+            source,
+            [
+                sample_product(
+                    "jp-esim-context",
+                    "日本 eSIM",
+                    "68",
+                    category="esim",
+                    product_type="esim",
+                )
+            ],
+        )
+        db.commit()
+
+    state = {
+        "version": 1,
+        "awaiting": None,
+        "context": {
+            "query": "我下个月想去日本，两个人 esim 7-8天",
+            "intent": "pricing",
+            "entities": {"product_type": "esim", "destination": "日本"},
+        },
+        "rental_period": {
+            "days": 8,
+            "start_date": None,
+            "end_date": None,
+            "source": "duration",
+        },
+        "pagination": None,
+        "last_tool": "query_product_prices",
+        "thread_id": None,
+    }
+    with SessionLocal() as db:
+        result = support_agent_workflow.run(
+            db,
+            tenant_id=1,
+            conversation_id=-990001,
+            customer_name="bare price test",
+            customer_phone="",
+            message="要多少钱",
+            history=[],
+            previous_dialogue_state=state,
+        )
+    assert result.route == "pricing"
+    assert result.handoff is False
+    assert "日本 eSIM" in result.answer
+
+
 def test_graph_uses_prebuilt_tool_node_and_hides_injected_runtime() -> None:
     graph = support_agent_workflow.graph.get_graph()
     assert set(graph.nodes) == {
