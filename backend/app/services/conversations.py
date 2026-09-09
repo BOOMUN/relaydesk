@@ -410,6 +410,7 @@ def _process_persisted_inbound(
             message=body,
             history=history,
             preferred_language=preferred_language,
+            session_id=str((inbound.metadata_json or {}).get(CONTEXT_SESSION_ID_KEY) or "") or None,
         )
         _store_agent_result(
             db,
