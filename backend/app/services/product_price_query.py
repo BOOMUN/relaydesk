@@ -651,6 +651,19 @@ _EN_DURATION_NUMBER = (
     r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)){0,2}"
 )
 
+# A duration range such as ``7-8天`` means the upper bound, matching the
+# existing ``7到8天`` convention so the estimate never under-covers the trip.
+_DURATION_RANGE_RE = re.compile(
+    r"(?<![0-9.\-])(?P<low>(?:[0-9]{1,4}|[零〇一二两兩三四五六七八九十百千萬万廿卅]+"
+    r"|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))"
+    r"\s*(?:[-–—~～/]|到|至|\bto\b)"
+    r"\s*(?P<high>(?:[0-9]{1,4}|[零〇一二两兩三四五六七八九十百千萬万廿卅]+"
+    r"|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))"
+    r"\s*(?P<unit>天|日|晚|夜|周|週|days?|nights?|weeks?)\b",
+    re.I,
+)
+
+
 # Follow-up messages often adjust the duration that was quoted in the
 # previous turn (for example, "多加两天" or "add two more days").  Keep this
 # detection deterministic and deliberately narrow so a normal product query
@@ -761,6 +774,27 @@ def _rental_duration_tokens(
 def _parse_rental_duration(query: str) -> int | None:
     """Parse explicit day/night/week wording, excluding date components."""
 
+    range_match = _DURATION_RANGE_RE.search(str(query or ""))
+    if range_match:
+        low = _parse_number_token(range_match.group("low"))
+        high = _parse_number_token(range_match.group("high"))
+        if high is None and range_match.group("high").casefold() in {
+            "a",
+            "an",
+            "one",
+        }:
+            high = 1
+        if low is None and range_match.group("low").casefold() in {"a", "an", "one"}:
+            low = 1
+        if high is None:
+            high = _parse_english_number(range_match.group("high"))
+        if low is None:
+            low = _parse_english_number(range_match.group("low"))
+        unit = range_match.group("unit")
+        if low is not None and high is not None and high >= low and 1 <= high <= 3660:
+            if unit in {"周", "週"} or unit.casefold().startswith("week"):
+                high *= 7
+            return high
     tokens = _rental_duration_tokens(query)
     return tokens[0][2] if tokens else None
 

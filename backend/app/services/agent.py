@@ -2721,7 +2721,10 @@ class SupportAgentWorkflow:
             )
         )
         messages: list[BaseMessage] = [system, *_history_as_messages(state.get("history", []))]
-        messages.append(HumanMessage(content=state["message"]))
+        model_input = str(
+            state.get("effective_message") or state["message"]
+        ).strip()
+        messages.append(HumanMessage(content=model_input or state["message"]))
         try:
             bind_kwargs = {}
             if settings.openai_parallel_tool_calls_mode == "disabled":
@@ -2915,8 +2918,17 @@ class SupportAgentWorkflow:
             and _fallback_classify(message).reason == "本地规则无法可靠分类"
             and matches_product_price_subject(db, tenant_id, message)
         )
+        # A bare price question such as ``要多少钱`` after a quote reuses the
+        # stored pricing context instead of asking for the destination again.
+        bare_price_followup = bool(
+            stored_intent == "pricing"
+            and any(term in message.casefold() for term in PRICE_TERMS)
+            and not matches_product_price_subject(db, tenant_id, message)
+            and selected_option_index(message) is None
+        )
         short_continuation = bool(
             pending_price_reply
+            or bare_price_followup
             or (dialogue_state.get("awaiting") or {}).get("kind")
             == "model_clarification"
             or resolve_rental_period(message) is not None
