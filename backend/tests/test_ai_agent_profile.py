@@ -9,16 +9,6 @@ from backend.app.services.knowledge_ingestion import (
     rebuild_document_chunks,
     split_content_sections,
 )
-from backend.app.services.quality_evaluation import load_realistic_suite
-
-
-def test_realistic_evaluation_suite_has_required_coverage():
-    suite = load_realistic_suite()
-    assert 30 <= len(suite["cases"]) <= 50
-    categories = {case["category"] for case in suite["cases"]}
-    assert {"price", "refund", "pickup_return", "fault", "no_answer", "multilingual"} <= categories
-
-
 def test_agent_profile_requires_publish_and_supports_rollback(authenticated_client):
     profile = authenticated_client.get("/api/ai-agent")
     assert profile.status_code == 200

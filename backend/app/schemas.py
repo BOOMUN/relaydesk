@@ -446,25 +446,6 @@ class KnowledgeResponse(ApiModel):
     updated_at: datetime
 
 
-class KnowledgeLearningResponse(BaseModel):
-    id: int
-    status: Literal["pending", "pending_review", "approved", "rejected", "learned"]
-    canonical_question: str
-    language: str
-    answer: str
-    summary: str
-    example_questions: list[str]
-    occurrence_count: int
-    pending_count: int
-    knowledge_document_id: int | None
-    last_answered_by: str | None
-    last_seen_at: datetime
-    answered_at: datetime | None
-    summarized_at: datetime | None
-    created_at: datetime
-    updated_at: datetime
-
-
 class KnowledgeSourceCreate(BaseModel):
     root_url: str = Field(min_length=8, max_length=2048)
     max_pages: int = Field(default=500, ge=1, le=500)

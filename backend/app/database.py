@@ -209,11 +209,6 @@ def _ensure_additive_schema() -> None:
             "error_code": "VARCHAR(80) NULL",
             "max_attempts": "INTEGER NOT NULL DEFAULT 5",
         },
-        "knowledge_learning_topics": {
-            "reviewed_by_user_id": "INTEGER NULL REFERENCES users(id) ON DELETE SET NULL",
-            "reviewed_at": "TIMESTAMP NULL",
-            "rejection_reason": "TEXT NULL",
-        },
         "conversations": {
             "channel_account_id": "INTEGER NULL REFERENCES channel_accounts(id) ON DELETE SET NULL",
             "archived_at": "TIMESTAMP NULL",
@@ -279,8 +274,6 @@ def _ensure_additive_schema() -> None:
     with engine.begin() as connection:
         for statement in index_statements:
             connection.execute(text(statement))
-        from .services.learning_migration import quarantine_unreviewed_learning
-        quarantine_unreviewed_learning(connection)
 
 
 def _assert_postgres_embedding_index() -> None:

@@ -20,7 +20,7 @@ from ..models import (
     utcnow,
 )
 from .action_messaging import send_text_action
-from .agent import AI_OUTBOUND_LANGUAGE, normalize_ai_outbound_text
+from .ai_engine import AI_OUTBOUND_LANGUAGE, normalize_outbound_text
 
 
 CONTEXT_SESSION_ID_KEY = "ai_context_session_id"
@@ -306,7 +306,7 @@ def close_due_context_sessions(
             result.skipped += 1
             continue
 
-        body = normalize_ai_outbound_text(CONTEXT_CLOSE_MESSAGE)
+        body = normalize_outbound_text(CONTEXT_CLOSE_MESSAGE)
         message = _existing_close_message(db, conversation.id, inbound.id)
         close_metadata = {
             "route": "session_close",

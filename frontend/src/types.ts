@@ -386,30 +386,6 @@ export interface KnowledgeDocument {
   updated_at: string
 }
 
-export interface KnowledgeLearningTopic {
-  id: number
-  status: 'pending' | 'learned' | 'pending_review' | 'approved' | 'rejected'
-  canonical_question: string
-  language: string
-  answer: string | null
-  summary: string
-  example_questions: string[]
-  occurrence_count: number
-  pending_count: number
-  knowledge_document_id: number | null
-  last_answered_by: string | null
-  last_seen_at: string
-  answered_at: string | null
-  summarized_at: string | null
-  created_at: string
-  updated_at: string
-}
-
-export interface KnowledgeLearningReviewResult {
-  id: number
-  status: KnowledgeLearningTopic['status']
-}
-
 export interface KnowledgeSource {
   id: number
   root_url: string

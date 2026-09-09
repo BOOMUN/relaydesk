@@ -2,14 +2,12 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   BookOpenText,
-  BrainCircuit,
   CheckCircle2,
   CircleAlert,
   Clock3,
   FileText,
   Globe2,
   Link2,
-  MessageCircleQuestion,
   Pencil,
   Plus,
   RefreshCw,
@@ -22,16 +20,12 @@ import {
 import { api } from '../api'
 import { useLocale } from '../i18n'
 import type {
-  Bootstrap,
   KnowledgeDocument,
-  KnowledgeLearningReviewResult,
-  KnowledgeLearningTopic,
   KnowledgeSource,
 } from '../types'
 
 const documents = ref<KnowledgeDocument[]>([])
 const sources = ref<KnowledgeSource[]>([])
-const learningTopics = ref<KnowledgeLearningTopic[]>([])
 const { locale } = useLocale()
 const search = ref('')
 const reviewFilter = ref<'all' | 'draft' | 'published'>('all')
@@ -42,13 +36,6 @@ const saving = ref(false)
 const learning = ref(false)
 const sourceAction = ref<number | null>(null)
 const errorMessage = ref('')
-type LearningReviewDraft = { question: string; answer: string; reason: string }
-type LearningReviewNotice = { tone: 'success' | 'warning'; text: string }
-const reviewerSession = ref<Bootstrap | null>(null)
-const learningReviewDrafts = ref<Record<number, LearningReviewDraft>>({})
-const learningReviewingId = ref<number | null>(null)
-const learningReviewErrors = ref<Record<number, string>>({})
-const learningReviewNotices = ref<Record<number, LearningReviewNotice>>({})
 const form = ref({
   title: '',
   category: 'general',
@@ -117,18 +104,6 @@ const qualityHints = computed(() => {
   ]
 })
 const hasRunningSource = computed(() => sources.value.some((item) => ['queued', 'running'].includes(item.status)))
-const pendingLearningCount = computed(() => learningTopics.value.reduce((total, item) => total + item.pending_count, 0))
-const pendingReviewTopicCount = computed(() => learningTopics.value.filter((item) => (
-  item.status === 'pending_review' || item.status === 'pending'
-)).length)
-const learnedTopicCount = computed(() => learningTopics.value.filter((item) => (
-  item.status === 'learned' || item.status === 'approved'
-)).length)
-const learnedOccurrenceCount = computed(() => learningTopics.value.reduce((total, item) => total + item.occurrence_count, 0))
-const canReviewLearning = computed(() => (
-  ['admin', 'manager', 'knowledge_manager'].includes(reviewerSession.value?.user.role || '')
-))
-
 async function loadDocuments() {
   documents.value = await api.get<KnowledgeDocument[]>('/api/knowledge')
 }
@@ -137,148 +112,8 @@ async function loadSources() {
   sources.value = await api.get<KnowledgeSource[]>('/api/knowledge/sources')
 }
 
-function syncLearningReviewDrafts(topics: KnowledgeLearningTopic[]) {
-  const current = learningReviewDrafts.value
-  const topicIds = new Set(topics.map((topic) => topic.id))
-  const next: Record<number, LearningReviewDraft> = {}
-  for (const topic of topics) {
-    next[topic.id] = current[topic.id] || {
-      question: topic.canonical_question,
-      answer: topic.answer || '',
-      reason: '',
-    }
-  }
-  for (const id of Object.keys(learningReviewErrors.value).map(Number)) {
-    if (!topicIds.has(id)) delete learningReviewErrors.value[id]
-  }
-  for (const id of Object.keys(learningReviewNotices.value).map(Number)) {
-    if (!topicIds.has(id)) delete learningReviewNotices.value[id]
-  }
-  learningReviewDrafts.value = next
-}
-
-async function loadLearningTopics() {
-  const topics = await api.get<KnowledgeLearningTopic[]>('/api/knowledge/learning')
-  learningTopics.value = topics
-  syncLearningReviewDrafts(topics)
-}
-
-async function loadReviewerSession() {
-  try {
-    reviewerSession.value = await api.get<Bootstrap>('/api/auth/me')
-  } catch {
-    reviewerSession.value = null
-  }
-}
-
 async function loadAll() {
-  await Promise.all([loadDocuments(), loadSources(), loadLearningTopics()])
-}
-
-function isLearningReviewable(topic: KnowledgeLearningTopic) {
-  return topic.status === 'pending_review' || topic.status === 'pending'
-}
-
-function learningStatusLabel(status: KnowledgeLearningTopic['status']) {
-  const labels: Record<KnowledgeLearningTopic['status'], string> = locale.value === 'zh-TW'
-    ? {
-        pending: '等待客服回答',
-        learned: '已由客服確認',
-        pending_review: '等待審核發布',
-        approved: '已審核發布',
-        rejected: '已拒絕',
-      }
-    : {
-        pending: '等待客服回答',
-        learned: '已由客服确认',
-        pending_review: '等待审核发布',
-        approved: '已审核发布',
-        rejected: '已拒绝',
-      }
-  return labels[status]
-}
-
-function setLearningReviewError(topicId: number, message?: string) {
-  const next = { ...learningReviewErrors.value }
-  if (message) next[topicId] = message
-  else delete next[topicId]
-  learningReviewErrors.value = next
-}
-
-function setLearningReviewNotice(topicId: number, notice?: LearningReviewNotice) {
-  const next = { ...learningReviewNotices.value }
-  if (notice) next[topicId] = notice
-  else delete next[topicId]
-  learningReviewNotices.value = next
-}
-
-async function reviewLearningTopic(
-  topic: KnowledgeLearningTopic,
-  decision: 'approved' | 'rejected',
-) {
-  if (!canReviewLearning.value || learningReviewingId.value !== null) return
-  const draft = learningReviewDrafts.value[topic.id]
-  if (!draft) return
-  const question = draft.question.trim()
-  const answer = draft.answer.trim()
-  const reason = draft.reason.trim()
-  setLearningReviewError(topic.id)
-  setLearningReviewNotice(topic.id)
-  if (question.length < 2) {
-    setLearningReviewError(topic.id, locale.value === 'zh-TW' ? '請填寫清楚的通用問題。' : '请填写清楚的通用问题。')
-    return
-  }
-  if (decision === 'approved' && answer.length < 10) {
-    setLearningReviewError(topic.id, locale.value === 'zh-TW' ? '通用答案至少需要 10 個字。' : '通用答案至少需要 10 个字。')
-    return
-  }
-  if (decision === 'rejected' && !reason) {
-    setLearningReviewError(topic.id, locale.value === 'zh-TW' ? '請填寫拒絕原因，方便後續追蹤。' : '请填写拒绝原因，方便后续追踪。')
-    return
-  }
-
-  learningReviewingId.value = topic.id
-  let result: KnowledgeLearningReviewResult
-  try {
-    result = await api.post<KnowledgeLearningReviewResult>(
-      `/api/knowledge/learning/${topic.id}/review`,
-      {
-        decision,
-        question,
-        answer: answer || undefined,
-        reason: reason || undefined,
-      },
-    )
-  } catch (error) {
-    setLearningReviewError(
-      topic.id,
-      error instanceof Error ? error.message : (locale.value === 'zh-TW' ? '審核提交失敗。' : '审核提交失败。'),
-    )
-    learningReviewingId.value = null
-    return
-  }
-
-  learningTopics.value = learningTopics.value.map((item) => item.id === topic.id
-    ? { ...item, status: result.status, canonical_question: question, answer: answer || item.answer }
-    : item)
-  setLearningReviewNotice(topic.id, {
-    tone: 'success',
-    text: result.status === 'approved'
-      ? (locale.value === 'zh-TW' ? '伺服器已確認發布此通用答案。' : '服务器已确认发布此通用答案。')
-      : (locale.value === 'zh-TW' ? '伺服器已記錄拒絕結果。' : '服务器已记录拒绝结果。'),
-  })
-  try {
-    await loadLearningTopics()
-  } catch {
-    setLearningReviewNotice(topic.id, {
-      tone: 'warning',
-      text: locale.value === 'zh-TW'
-        ? '審核結果已提交，列表同步暫時失敗，請稍後重新整理。'
-        : '审核结果已提交，列表同步暂时失败，请稍后刷新。',
-    })
-  } finally {
-    learningReviewingId.value = null
-  }
+  await Promise.all([loadDocuments(), loadSources()])
 }
 
 function openCreate() {
@@ -411,7 +246,7 @@ function progress(source: KnowledgeSource) {
 }
 
 onMounted(async () => {
-  await Promise.all([loadAll(), loadReviewerSession()])
+  await Promise.all([loadAll()])
   pollTimer = window.setInterval(async () => {
     if (!hasRunningSource.value) return
     await loadAll()
@@ -470,143 +305,6 @@ onBeforeUnmount(() => {
     </section>
 
     <div v-if="errorMessage" class="page-error"><CircleAlert :size="16" />{{ errorMessage }}</div>
-
-    <section class="support-learning-panel" aria-labelledby="support-learning-title">
-      <div class="support-learning-heading">
-        <div class="support-learning-title">
-          <span><BrainCircuit :size="19" /></span>
-          <div>
-            <p class="section-kicker">Human-confirmed learning</p>
-            <h3 id="support-learning-title">{{ locale === 'zh-TW' ? '客服回答學習' : '客服回答学习' }}</h3>
-            <p>{{ locale === 'zh-TW' ? 'AI 整理客服公開回覆後先進入審核；只有確認為通用答案的內容才會發布供相似問題檢索。' : 'AI 整理客服公开回复后先进入审核；只有确认为通用答案的内容才会发布供相似问题检索。' }}</p>
-          </div>
-        </div>
-        <button class="icon-button" :title="locale === 'zh-TW' ? '重新整理學習記錄' : '刷新学习记录'" @click="loadLearningTopics"><RefreshCw :size="16" /></button>
-      </div>
-
-      <div class="support-learning-metrics">
-        <div class="review-metric"><ShieldCheck :size="16" /><span>{{ locale === 'zh-TW' ? '待審核發布' : '待审核发布' }}</span><strong>{{ pendingReviewTopicCount }}</strong></div>
-        <div><MessageCircleQuestion :size="16" /><span>{{ locale === 'zh-TW' ? '待客服回答' : '待客服回答' }}</span><strong>{{ pendingLearningCount }}</strong></div>
-        <div><CheckCircle2 :size="16" /><span>{{ locale === 'zh-TW' ? '已學習主題' : '已学习主题' }}</span><strong>{{ learnedTopicCount }}</strong></div>
-        <div><BrainCircuit :size="16" /><span>{{ locale === 'zh-TW' ? '相似提問累計' : '相似提问累计' }}</span><strong>{{ learnedOccurrenceCount }}</strong></div>
-      </div>
-
-      <div v-if="learningTopics.length" class="support-learning-list">
-        <article v-for="topic in learningTopics" :key="topic.id" class="support-learning-card">
-          <div class="support-learning-card-heading">
-            <span :class="['learning-status', topic.status]">
-              <Clock3 v-if="topic.status === 'pending' || topic.status === 'pending_review'" :size="12" />
-              <CircleAlert v-else-if="topic.status === 'rejected'" :size="12" />
-              <CheckCircle2 v-else :size="12" />
-              {{ learningStatusLabel(topic.status) }}
-            </span>
-            <span>{{ locale === 'zh-TW' ? `累計 ${topic.occurrence_count} 次` : `累计 ${topic.occurrence_count} 次` }}</span>
-          </div>
-          <h4>{{ topic.canonical_question }}</h4>
-          <div v-if="topic.answer" class="learning-answer">
-            <strong>{{ topic.status === 'pending_review'
-              ? (locale === 'zh-TW' ? '待審核答案' : '待审核答案')
-              : (locale === 'zh-TW' ? '已記錄答案' : '已记录答案') }}</strong>
-            <p>{{ topic.answer }}</p>
-          </div>
-          <div v-else class="learning-answer pending">
-            <strong>{{ locale === 'zh-TW' ? '等待學習' : '等待学习' }}</strong>
-            <p>{{ locale === 'zh-TW' ? '客服在原會話中發送公開回覆後，系統會自動建立答案與知識索引。' : '客服在原会话中发送公开回复后，系统会自动建立答案与知识索引。' }}</p>
-          </div>
-          <div v-if="topic.summary" class="learning-summary">
-            <span><BrainCircuit :size="13" />{{ locale === 'zh-TW' ? '持續總結' : '持续总结' }}</span>
-            <p>{{ topic.summary }}</p>
-          </div>
-          <div
-            v-if="canReviewLearning && isLearningReviewable(topic) && learningReviewDrafts[topic.id]"
-            class="learning-review-editor"
-          >
-            <p class="learning-review-safety">
-              <ShieldCheck :size="14" />
-              <span>{{ locale === 'zh-TW'
-                ? '只發布可重複使用的通用答案。請刪除客戶姓名、訂單號、電話等個案資料。'
-                : '只发布可重复使用的通用答案。请删除客户姓名、订单号、电话等个案资料。' }}</span>
-            </p>
-            <label>
-              <span>{{ locale === 'zh-TW' ? '通用問題' : '通用问题' }}</span>
-              <input
-                v-model="learningReviewDrafts[topic.id].question"
-                :disabled="learningReviewingId === topic.id"
-                minlength="2"
-                maxlength="500"
-              />
-            </label>
-            <label>
-              <span>{{ locale === 'zh-TW' ? '通用答案' : '通用答案' }}</span>
-              <textarea
-                v-model="learningReviewDrafts[topic.id].answer"
-                :disabled="learningReviewingId === topic.id"
-                rows="5"
-                minlength="10"
-                maxlength="4096"
-              />
-            </label>
-            <label>
-              <span>{{ locale === 'zh-TW' ? '拒絕原因' : '拒绝原因' }}</span>
-              <input
-                v-model="learningReviewDrafts[topic.id].reason"
-                :disabled="learningReviewingId === topic.id"
-                maxlength="500"
-                :placeholder="locale === 'zh-TW' ? '拒絕時必填，方便後續修正' : '拒绝时必填，方便后续修正'"
-              />
-            </label>
-            <p v-if="learningReviewErrors[topic.id]" class="learning-review-feedback error">
-              <CircleAlert :size="13" />{{ learningReviewErrors[topic.id] }}
-            </p>
-            <div class="learning-review-actions">
-              <button
-                type="button"
-                class="secondary-button review-reject-button"
-                :disabled="learningReviewingId !== null || !learningReviewDrafts[topic.id].reason.trim()"
-                @click="reviewLearningTopic(topic, 'rejected')"
-              >
-                <X :size="14" />{{ learningReviewingId === topic.id
-                  ? (locale === 'zh-TW' ? '提交中' : '提交中')
-                  : (locale === 'zh-TW' ? '拒絕' : '拒绝') }}
-              </button>
-              <button
-                type="button"
-                class="primary-button"
-                :disabled="learningReviewingId !== null || learningReviewDrafts[topic.id].question.trim().length < 2 || learningReviewDrafts[topic.id].answer.trim().length < 10"
-                @click="reviewLearningTopic(topic, 'approved')"
-              >
-                <RefreshCw v-if="learningReviewingId === topic.id" class="spin" :size="14" />
-                <CheckCircle2 v-else :size="14" />
-                {{ learningReviewingId === topic.id
-                  ? (locale === 'zh-TW' ? '正在發布' : '正在发布')
-                  : (locale === 'zh-TW' ? '審核並發布' : '审核并发布') }}
-              </button>
-            </div>
-          </div>
-          <p
-            v-if="learningReviewNotices[topic.id]"
-            :class="['learning-review-feedback', learningReviewNotices[topic.id].tone]"
-          >
-            <CheckCircle2 v-if="learningReviewNotices[topic.id].tone === 'success'" :size="13" />
-            <CircleAlert v-else :size="13" />
-            {{ learningReviewNotices[topic.id].text }}
-          </p>
-          <div v-if="topic.example_questions.length > 1" class="learning-examples">
-            <span>{{ locale === 'zh-TW' ? '相似問法' : '相似问法' }}</span>
-            <em v-for="example in topic.example_questions.slice(1, 4)" :key="example">{{ example }}</em>
-          </div>
-          <footer>
-            <span v-if="topic.last_answered_by">{{ locale === 'zh-TW' ? '最後確認：' : '最后确认：' }}{{ topic.last_answered_by }}</span>
-            <span v-if="topic.pending_count">{{ locale === 'zh-TW' ? `尚有 ${topic.pending_count} 條待回答` : `尚有 ${topic.pending_count} 条待回答` }}</span>
-            <time>{{ locale === 'zh-TW' ? '最近出現' : '最近出现' }} {{ formatDate(topic.last_seen_at) }}</time>
-          </footer>
-        </article>
-      </div>
-      <div v-else class="support-learning-empty">
-        <MessageCircleQuestion :size="24" />
-        <span>{{ locale === 'zh-TW' ? '目前沒有 AI 無法判斷的待學習問題' : '目前没有 AI 无法判断的待学习问题' }}</span>
-      </div>
-    </section>
 
     <section v-if="sources.length" class="knowledge-sources">
       <div class="source-section-heading">

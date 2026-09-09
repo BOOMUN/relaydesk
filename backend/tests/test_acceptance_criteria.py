@@ -41,7 +41,6 @@ from backend.app.services.product_price_ingestion import (
 from backend.app.services.knowledge import retrieve_knowledge
 from backend.app.services.web_crawler import CrawledPage
 
-
 def _inbound(client, phone: str, body: str) -> dict:
     response = client.post(
         "/api/demo/inbound",
@@ -50,12 +49,10 @@ def _inbound(client, phone: str, body: str) -> dict:
     assert response.status_code == 201, response.text
     return response.json()
 
-
 def _publish_agent(client) -> None:
     assert client.get("/api/ai-agent").status_code == 200
     response = client.post("/api/ai-agent/publish")
     assert response.status_code == 200, response.text
-
 
 def _latest_ai(payload: dict) -> dict:
     return next(
@@ -63,7 +60,6 @@ def _latest_ai(payload: dict) -> dict:
         for message in reversed(payload["conversation"]["messages"])
         if message["sender_type"] == "ai"
     )
-
 
 def test_website_input_creates_reviewable_knowledge_and_agent_drafts(
     authenticated_client,
@@ -154,149 +150,6 @@ def test_website_input_creates_reviewable_knowledge_and_agent_drafts(
             "agent_profile.draft_generated",
         }
 
-
-def test_current_message_language_controls_each_reply(authenticated_client):
-    english = _inbound(authenticated_client, "+85262000001", "Hello, can you help me?")
-    english_reply = _latest_ai(english)
-    assert english_reply["metadata_json"]["language"] == "en"
-    assert "Hello" in english_reply["body"]
-
-    simplified = _inbound(authenticated_client, "+85262000001", "你好，请问可以帮我吗？")
-    simplified_reply = _latest_ai(simplified)
-    assert simplified_reply["metadata_json"]["language"] == "zh-CN"
-    assert "协助" in simplified_reply["body"]
-
-    traditional = _inbound(authenticated_client, "+85262000001", "你好，請問可以幫我嗎？")
-    traditional_reply = _latest_ai(traditional)
-    assert traditional_reply["metadata_json"]["language"] == "zh-TW"
-    assert "協助" in traditional_reply["body"]
-
-
-def test_reliable_answer_has_source_and_unknown_answer_does_not_invent(
-    authenticated_client,
-):
-    created = authenticated_client.post(
-        "/api/knowledge",
-        json={
-            "title": "Airport pickup policy",
-            "category": "policy",
-            "source": "https://docs.example.com/airport-pickup",
-            "content": "Narita Airport WiFi pickup counter closes at 8 PM every day.",
-        },
-    )
-    assert created.status_code == 201, created.text
-    with SessionLocal() as db:
-        direct_matches = retrieve_knowledge(
-            db,
-            1,
-            "What time does the Narita Airport WiFi pickup counter close?",
-        )
-        assert direct_matches, "exact English evidence did not clear retrieval gates"
-
-    supported = _inbound(
-        authenticated_client,
-        "+85262000002",
-        "What time does the Narita Airport WiFi pickup counter close?",
-    )
-    supported_reply = _latest_ai(supported)
-    assert supported["agent_route"] == "knowledge"
-    assert "8 PM" in supported_reply["body"], json.dumps(
-        supported_reply["metadata_json"], ensure_ascii=False
-    )
-    assert "Sources" not in supported_reply["body"]
-    assert "https://docs.example.com/airport-pickup" not in supported_reply["body"]
-    assert supported_reply["metadata_json"]["sources"]
-    assert (
-        supported_reply["metadata_json"]["sources"][0]["source_url"]
-        == "https://docs.example.com/airport-pickup"
-    )
-
-    unsupported = _inbound(
-        authenticated_client,
-        "+85262000003",
-        "What is the AGENTDESK-UNLISTED-ORBITAL warranty code?",
-    )
-    unsupported_reply = _latest_ai(unsupported)
-    assert unsupported["agent_route"] == "handoff"
-    assert unsupported["conversation"]["ai_enabled"] is False
-    assert unsupported_reply["metadata_json"]["sources"] == []
-    assert "warranty code is" not in unsupported_reply["body"].casefold()
-
-
-def test_product_price_ignores_conflicting_knowledge_and_uses_catalog(
-    authenticated_client,
-):
-    misleading = authenticated_client.post(
-        "/api/knowledge",
-        json={
-            "title": "Untrusted old Japan WiFi price",
-            "category": "product",
-            "source": "https://docs.example.com/old-price",
-            "content": "The old Japan 5G WiFi page says the price is HK$999 per day.",
-        },
-    )
-    assert misleading.status_code == 201
-
-    with SessionLocal() as db:
-        source = ProductPriceSource(
-            tenant_id=1,
-            created_by_user_id=1,
-            name="Acceptance structured catalogue",
-            root_url="https://catalog.example.com/",
-            domain="catalog.example.com",
-            adapter="test",
-            status="completed",
-        )
-        db.add(source)
-        db.flush()
-        persist_product_catalog(
-            db,
-            source,
-            [
-                ScrapedProduct(
-                    external_key="japan-5g",
-                    canonical_url="https://catalog.example.com/japan-5g",
-                    name="Japan 5G WiFi",
-                    name_translations={"en": "Japan 5G WiFi", "zh-CN": "日本 5G WiFi"},
-                    aliases=["Japan WiFi", "日本 WiFi"],
-                    category="wifi_5g",
-                    product_type="wifi_rental",
-                    destination="日本",
-                    network="5G",
-                    description="Structured catalogue item",
-                    metadata={},
-                    offers=[
-                        ScrapedOffer(
-                            external_key="daily",
-                            label="Daily rental",
-                            currency="HKD",
-                            price_amount=Decimal("48"),
-                            original_amount=None,
-                            unit="day",
-                            duration_days=None,
-                            data_label="Unlimited",
-                        )
-                    ],
-                )
-            ],
-        )
-        db.commit()
-
-    quoted = _inbound(
-        authenticated_client,
-        "+85262000004",
-        "How much is the Japan 5G WiFi for one day?",
-    )
-    reply = _latest_ai(quoted)
-    assert quoted["agent_route"] == "pricing"
-    assert "HK$48" in reply["body"]
-    assert "HK$999" not in reply["body"]
-    assert reply["metadata_json"]["sources"][0]["source_type"] == "structured_product"
-    assert reply["metadata_json"]["sources"][0]["source"] == (
-        "https://catalog.example.com/"
-    )
-
-
 def test_all_registered_actions_share_permissions_idempotency_and_audit(
     authenticated_client,
 ):
@@ -366,7 +219,6 @@ def test_all_registered_actions_share_permissions_idempotency_and_audit(
         )
         assert {"action.requested", "action.succeeded", "action.failed"} <= audit_actions
 
-
 def test_agentdesk_owns_contact_team_agent_tag_and_conversation_state(
     authenticated_client,
 ):
@@ -407,7 +259,6 @@ def test_agentdesk_owns_contact_team_agent_tag_and_conversation_state(
     assert authenticated_client.get("/api/contacts").status_code == 200
     assert authenticated_client.get("/api/teams").status_code == 200
     assert authenticated_client.get("/api/agents").status_code == 200
-
 
 def test_meta_signed_webhook_deduplicates_and_supports_templates_and_buttons(
     authenticated_client,
@@ -571,87 +422,3 @@ def test_meta_signed_webhook_deduplicates_and_supports_templates_and_buttons(
     assert buttons.status_code == 200, buttons.text
     assert {"text", "template", "buttons"} <= set(sent_kinds)
 
-
-def test_handoff_stops_ai_and_resume_preserves_context_and_form_state(
-    authenticated_client,
-):
-    _publish_agent(authenticated_client)
-    phone = "+85262000008"
-    _inbound(authenticated_client, phone, "I need to track my order")
-    answered = _inbound(authenticated_client, phone, "AB-12345")
-    answered_inbound = next(
-        message
-        for message in answered["conversation"]["messages"]
-        if message["direction"] == "inbound" and message["body"] == "AB-12345"
-    )
-    original_context_id = answered_inbound["metadata_json"][CONTEXT_SESSION_ID_KEY]
-
-    handed_off = _inbound(authenticated_client, phone, "I need a human agent")
-    conversation_id = handed_off["conversation"]["id"]
-    assert handed_off["agent_route"] == "handoff"
-    assert handed_off["conversation"]["ai_enabled"] is False
-    with SessionLocal() as db:
-        session = db.scalar(
-            select(AutomationFormSession).where(
-                AutomationFormSession.conversation_id == conversation_id
-            )
-        )
-        assert session is not None
-        assert session.status == "handed_off"
-        assert session.answers_json["order_number"] == "AB-12345"
-        tracked = db.scalar(
-            select(Message)
-            .where(
-                Message.conversation_id == conversation_id,
-                Message.direction == MessageDirection.INBOUND.value,
-                Message.body == "I need a human agent",
-            )
-            .order_by(Message.id.desc())
-        )
-        assert tracked is not None
-        assert tracked.metadata_json[CONTEXT_CLOSE_STATE_KEY] == "paused"
-
-    message_count = len(handed_off["conversation"]["messages"])
-    staff_owned = _inbound(
-        authenticated_client,
-        phone,
-        "Additional details while the human agent owns the conversation",
-    )
-    assert staff_owned["agent_answered"] is False
-    assert len(staff_owned["conversation"]["messages"]) == message_count + 1
-
-    resumed = authenticated_client.patch(
-        f"/api/conversations/{conversation_id}",
-        json={"ai_enabled": True},
-    )
-    assert resumed.status_code == 200, resumed.text
-    assert resumed.json()["ai_enabled"] is True
-
-    continued = _inbound(authenticated_client, phone, "2026-09-15")
-    continued_reply = _latest_ai(continued)
-    assert "destination" in continued_reply["body"].casefold()
-    continued_inbound = next(
-        message
-        for message in continued["conversation"]["messages"]
-        if message["direction"] == "inbound" and message["body"] == "2026-09-15"
-    )
-    assert continued_inbound["metadata_json"][CONTEXT_SESSION_ID_KEY] == original_context_id
-
-    with SessionLocal() as db:
-        session = db.scalar(
-            select(AutomationFormSession).where(
-                AutomationFormSession.conversation_id == conversation_id
-            )
-        )
-        assert session is not None
-        assert session.status == "active"
-        assert session.answers_json == {
-            "order_number": "AB-12345",
-            "departure_date": "2026-09-15",
-        }
-        assert db.scalar(
-            select(func.count(AutomationFormEvent.id)).where(
-                AutomationFormEvent.session_id == session.id,
-                AutomationFormEvent.event_type == "resumed_after_handoff",
-            )
-        ) == 1

@@ -19,7 +19,6 @@ from .api.dashboard import router as dashboard_router
 from .api.events import router as events_router
 from .api.knowledge import router as knowledge_router
 from .api.product_prices import router as product_prices_router
-from .api.quality_evaluation import router as quality_evaluation_router
 from .api.integrations import router as integrations_router
 from .api.webhooks import router as webhooks_router
 from .config import PROJECT_ROOT, settings
@@ -68,7 +67,6 @@ app.include_router(conversations_router)
 app.include_router(contacts_router)
 app.include_router(knowledge_router)
 app.include_router(product_prices_router)
-app.include_router(quality_evaluation_router)
 app.include_router(dashboard_router)
 app.include_router(events_router)
 app.include_router(integrations_router)

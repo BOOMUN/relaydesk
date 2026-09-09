@@ -18,7 +18,6 @@ from ..models import (
     AuditLog,
     KnowledgeChunk,
     KnowledgeDocument,
-    KnowledgeLearningTopic,
     KnowledgePageRevision,
     KnowledgePageSyncState,
     KnowledgeSource,
@@ -30,7 +29,6 @@ from ..models import (
 )
 from ..schemas import (
     KnowledgeCreate,
-    KnowledgeLearningResponse,
     KnowledgePublishResponse,
     KnowledgeResponse,
     KnowledgeSourceCreate,
@@ -44,8 +42,6 @@ from ..services.knowledge_ingestion import (
     rebuild_document_chunks,
     run_crawl_job,
 )
-from ..services.knowledge_learning import LEARNING_CATEGORY
-from ..services.learning_review import review_learning_topic
 from ..services.knowledge_tasks import (
     KnowledgeQueueError,
     claim_daily_source,
@@ -65,30 +61,6 @@ manage_knowledge = require_roles(
     UserRole.MANAGER,
     UserRole.KNOWLEDGE_MANAGER,
 )
-
-
-def _serialize_learning_topic(
-    topic: KnowledgeLearningTopic,
-    answered_by: str | None,
-) -> KnowledgeLearningResponse:
-    return KnowledgeLearningResponse(
-        id=topic.id,
-        status=topic.status,
-        canonical_question=topic.canonical_question,
-        language=topic.language,
-        answer=topic.answer,
-        summary=topic.summary,
-        example_questions=list(topic.example_questions or []),
-        occurrence_count=topic.occurrence_count,
-        pending_count=topic.pending_count,
-        knowledge_document_id=topic.knowledge_document_id,
-        last_answered_by=answered_by,
-        last_seen_at=topic.last_seen_at,
-        answered_at=topic.answered_at,
-        summarized_at=topic.summarized_at,
-        created_at=topic.created_at,
-        updated_at=topic.updated_at,
-    )
 
 
 def _serialize_document(
@@ -474,61 +446,6 @@ def delete_source(
     db.commit()
 
 
-class LearningReviewRequest(BaseModel):
-    decision: Literal["approved", "rejected"]
-    answer: str | None = Field(default=None, max_length=4096)
-    question: str | None = Field(default=None, max_length=1000)
-    reason: str | None = Field(default=None, max_length=1000)
-
-
-@router.post("/learning/{topic_id}/review")
-def review_learning(topic_id: int, payload: LearningReviewRequest,
-                    user: User = Depends(manage_knowledge), db: Session = Depends(get_db)):
-    topic = db.get(KnowledgeLearningTopic, topic_id)
-    if topic is None or topic.tenant_id != user.tenant_id:
-        raise HTTPException(status_code=404, detail="学习候选不存在")
-    try:
-        review_learning_topic(db, topic, user, **payload.model_dump())
-        db.commit()
-    except ValueError as exc:
-        db.rollback()
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"id": topic.id, "status": topic.status}
-
-
-@router.get("/learning", response_model=list[KnowledgeLearningResponse])
-def list_learning_topics(
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    topics = db.scalars(
-        select(KnowledgeLearningTopic)
-        .where(KnowledgeLearningTopic.tenant_id == user.tenant_id)
-        .order_by(
-            KnowledgeLearningTopic.pending_count.desc(),
-            KnowledgeLearningTopic.last_seen_at.desc(),
-        )
-    ).all()
-    user_ids = {
-        topic.last_answered_by_user_id
-        for topic in topics
-        if topic.last_answered_by_user_id is not None
-    }
-    users = (
-        db.scalars(select(User).where(User.id.in_(user_ids))).all()
-        if user_ids
-        else []
-    )
-    user_names = {item.id: item.name for item in users}
-    return [
-        _serialize_learning_topic(
-            topic,
-            user_names.get(topic.last_answered_by_user_id),
-        )
-        for topic in topics
-    ]
-
-
 @router.get("", response_model=list[KnowledgeResponse])
 def list_documents(
     user: User = Depends(get_current_user),
@@ -536,10 +453,7 @@ def list_documents(
 ):
     documents = db.scalars(
         select(KnowledgeDocument)
-        .where(
-            KnowledgeDocument.tenant_id == user.tenant_id,
-            KnowledgeDocument.category != LEARNING_CATEGORY,
-        )
+        .where(KnowledgeDocument.tenant_id == user.tenant_id)
         .order_by(KnowledgeDocument.updated_at.desc())
     ).all()
     document_ids = [document.id for document in documents]

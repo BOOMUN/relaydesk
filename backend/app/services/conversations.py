@@ -29,27 +29,13 @@ from ..models import (
 from ..channels import ensure_default_channel_account, get_channel_provider
 from ..contact_attributes import EVOLUTION_RECIPIENT_JID_KEY
 from ..schemas import ContactSummary, ConversationDetail, ConversationSummary, MessageResponse
-from .agent import (
+from . import ai_engine
+from .ai_engine import (
     AI_OUTBOUND_LANGUAGE,
     AgentResult,
-    HIGH_RISK_HANDOFF_TERMS,
-    ORDER_WRITE_HANDOFF_REASON,
-    _fallback_classify,
-    _is_explicit_handoff_request,
-    _is_order_write_request,
-    answer_has_language_mismatch,
-    answer_implies_handoff,
-    _detect_language,
-    format_ai_customer_message,
-    normalize_ai_outbound_text,
-    support_agent_workflow,
+    normalize_outbound_text,
 )
-from .business_automation import process_business_automation
 from .action_messaging import OutboundDeliveryNeedsReview, send_text_action
-from .knowledge_learning import (
-    capture_unresolved_question,
-    learn_from_agent_reply,
-)
 from .conversation_sessions import (
     CONTEXT_SESSION_ID_KEY,
     latest_context_session_id,
@@ -63,13 +49,6 @@ from .delivery import (
     record_delivery_receipt,
 )
 from .webhook_lease import assert_active_webhook_lease
-from .product_price_query import (
-    RentalPeriod,
-    is_rental_duration_addition,
-    is_product_catalog_query,
-    product_price_subject_score,
-    rental_period_from_payload,
-)
 
 
 @dataclass(slots=True)
@@ -82,163 +61,32 @@ class DeliveryConflictError(Exception):
     """The requested retry/reconciliation is unsafe for the message state."""
 
 
-_UNKNOWN_FALLBACK_REASON = "本地规则无法可靠分类"
 _CUSTOMER_SOURCE_SECTION = re.compile(
     r"\r?\n\r?\n(?:Sources|参考来源|參考來源)[ \t]*\r?\n[\s\S]*?"
     r"(?=\r?\n————————————(?:\r?\n|$)|\Z)",
     re.IGNORECASE,
 )
-_KNOWLEDGE_FOLLOWUP_OUT_OF_SCOPE_TERMS = (
-    "天气",
-    "天氣",
-    "景点",
-    "景點",
-    "景区",
-    "景區",
-    "餐厅",
-    "餐廳",
-    "酒店",
-    "住宿",
-    "机票",
-    "機票",
-    "航班",
-    "weather",
-    "restaurant",
-    "hotel",
-    "accommodation",
-    "flight",
-)
-
-
 def _without_customer_source_section(value: str) -> str:
     """Keep citations in message metadata, never in customer-visible text."""
 
     return _CUSTOMER_SOURCE_SECTION.sub("", value).rstrip()
 
 
-def _learning_gap_reason(
-    result: AgentResult,
-    *,
-    customer_message: str,
-    safety_reason: str | None,
-) -> str | None:
-    """Return a safe learning reason only for ordinary unanswered questions."""
-
-    awaiting_knowledge_detail = result.awaiting_input == "knowledge_detail"
-    if (
-        (not result.handoff and not awaiting_knowledge_detail)
-        or (result.sources and not awaiting_knowledge_detail)
-        or safety_reason is not None
-    ):
-        return None
-    if (
-        _is_explicit_handoff_request(customer_message)
-        or _is_order_write_request(customer_message)
-        or any(term in customer_message.casefold() for term in HIGH_RISK_HANDOFF_TERMS)
-    ):
-        return None
-    reason = str(result.reason or "").strip()
-    if not reason:
-        for proposal in result.action_proposals:
-            if proposal.get("name") != "conversation.handoff":
-                continue
-            arguments = proposal.get("arguments")
-            if isinstance(arguments, dict):
-                reason = str(arguments.get("reason") or "").strip()
-                if reason:
-                    break
-    if reason in {"明确请求人工客服", "高风险请求", ORDER_WRITE_HANDOFF_REASON}:
-        return None
-    if not reason and awaiting_knowledge_detail:
-        reason = "知识证据不足，需要客服确认"
-    return reason[:500] if reason else None
-
-
-def _is_knowledge_followup_message(
-    message: str,
-    *,
-    fallback_intent: str,
-    fallback_reason: str,
-) -> bool:
-    """Recognize short product follow-ups without widening support scope."""
-
-    # Explicit handoffs, high-risk requests, and order mutations always win.
-    if fallback_intent == "order":
-        return False
-    if fallback_intent == "handoff" and fallback_reason != _UNKNOWN_FALLBACK_REASON:
-        return False
-    normalized = re.sub(r"\s+", "", message.casefold())
-    if any(term in normalized for term in _KNOWLEDGE_FOLLOWUP_OUT_OF_SCOPE_TERMS):
-        return False
-    if re.search(
-        r"(?:链接|連結|网址|網址|购买|購買|下单|下單|选择|選擇|无限|無限|"
-        r"用量|流量|容量|租借|租用|推荐|推薦|适合|適合)",
-        normalized,
-    ):
-        return True
-    if re.search(
-        r"(?:\d+|[一二三四五六七八九十百两兩]+)\s*(?:天|日|人|位|部|個|个|套)",
-        normalized,
-    ):
-        return True
-    return bool(
-        re.search(
-            r"\b(?:link|url|buy|purchase|checkout|choose|select|unlimited|"
-            r"usage|data|days?|people|users?|devices?|suitable)\b",
-            message,
-            re.I,
-        )
-    )
-
-
-def _previous_product_context_query(
-    db: Session,
-    tenant_id: int,
-    visible: list[Message],
-    last_ai_metadata: dict,
-) -> str | None:
-    """Find the latest customer query that established a product context."""
-
-    stored = str(last_ai_metadata.get("context_query") or "").strip()
-    if stored:
-        return stored[:1000]
-    customer_queries = [
-        item.body.strip()
-        for item in visible
-        if item.sender_type == MessageSender.CUSTOMER.value and item.body.strip()
-    ]
-    if not customer_queries:
-        return None
-    # Prefer an actual destination/product match over a terse follow-up such as
-    # “给我链接”.  Keep the scan bounded to avoid repeated catalogue queries on
-    # very long conversations.
-    for query in reversed(customer_queries[-10:]):
-        try:
-            if product_price_subject_score(db, tenant_id, query) >= 70:
-                return query[:1000]
-        except Exception:
-            continue
-    sources = last_ai_metadata.get("sources")
-    if isinstance(sources, list) and any(
-        isinstance(source, dict) and source.get("source_type") == "structured_product"
-        for source in sources
-    ):
-        return customer_queries[-1][:1000]
-    return None
-
-
-def _recent_agent_context(
+def _recent_history(
     db: Session,
     tenant_id: int,
     conversation_id: int,
     current_message_id: int,
-) -> tuple[list[dict[str, str]], str | None, str | None, str | None]:
-    """Return active-session history and any durable price continuation."""
+) -> tuple[list[dict[str, str]], str | None]:
+    """Return active-session history and the last AI reply language."""
 
     current_message = db.get(Message, current_message_id)
-    current_metadata = dict(current_message.metadata_json or {}) if current_message else {}
-    session_id = str(current_metadata.get(CONTEXT_SESSION_ID_KEY) or "")
-
+    session_id = str(
+        ((current_message.metadata_json or {}) if current_message else {}).get(
+            CONTEXT_SESSION_ID_KEY
+        )
+        or ""
+    )
     recent = list(
         reversed(
             db.scalars(
@@ -265,205 +113,17 @@ def _recent_agent_context(
     ]
     history: list[dict[str, str]] = []
     for item in visible[-settings.ai_context_max_messages :]:
-        if item.sender_type == MessageSender.CUSTOMER.value:
-            role = "user"
-        elif item.sender_type == MessageSender.AI.value:
-            role = "assistant"
-        else:
-            role = "assistant"
+        role = "user" if item.sender_type == MessageSender.CUSTOMER.value else "assistant"
         history.append({"role": role, "content": item.body[:4000]})
-
     while history and sum(len(item["content"]) for item in history) > settings.ai_context_max_characters:
         history.pop(0)
 
-    if not visible or visible[-1].sender_type != MessageSender.AI.value:
-        return history, None, None, None
-    last_ai = visible[-1]
-    metadata = last_ai.metadata_json or {}
-    awaiting = metadata.get("awaiting_input")
-    # Compatibility with clarification replies written before the structured
-    # pending-input metadata was introduced.
-    clarification_markers = (
-        "请告诉我目的地或商品名称",
-        "請告訴我目的地或商品名稱",
-        "Please tell me the destination or product name",
-    )
-    if not awaiting and metadata.get("route") == "pricing" and any(
-        marker in last_ai.body for marker in clarification_markers
-    ):
-        awaiting = "pricing_filter"
-
-    current_body = current_message.body if current_message is not None else ""
-    fallback = _fallback_classify(current_body)
-    normalized = re.sub(r"\s+", "", current_body)
-    contextual_cue = bool(
-        len(normalized) <= 80
-        and re.search(
-            r"(?:這|这|那|呢|改成|換成|换成|再|比較|比较)"
-            r"|(?:(?:\d+|[一二兩两三四五六七八九十百]+)(?:位|個|个|人|天|日|份|套|部)?)",
-            normalized,
-        )
-        or is_rental_duration_addition(current_body)
-    )
-    price_subject_score = product_price_subject_score(db, tenant_id, current_body)
-    known_price_subject = price_subject_score > 0
-    # Destination and exact product matches score at least 70 in the catalogue
-    # matcher. Such a current request supersedes an older destination instead
-    # of being appended to it. A bare answer to an active clarification (for
-    # example just "韩国") remains a genuine continuation.
-    pending_filter_short_reply = bool(
-        awaiting == "pricing_filter"
-        and len(normalized) <= 24
-        and not re.search(
-            r"(?:价格|價格|价钱|價錢|多少钱|多少錢|推荐|推薦|"
-            r"哪(?:个|個|款)|套餐|方案|划算|便宜|改成|换成|換成)",
-            normalized,
-        )
-    )
-    standalone_current_request = bool(
-        price_subject_score >= 70
-        and not pending_filter_short_reply
-        # A destination repeated alongside “add/extend N days” is still a
-        # continuation of the existing quote, not a fresh  N-day request.
-        and not is_rental_duration_addition(current_body)
-        and (
-            fallback.intent == "pricing"
-            or fallback.reason == "本地规则无法可靠分类"
-        )
-    )
-    language = str(metadata.get("language") or "").strip()
-    if language not in {"zh-CN", "zh-TW", "en"}:
-        language = None
-    previous_customer = next(
-        (
-            item
-            for item in reversed(visible[:-1])
-            if item.sender_type == MessageSender.CUSTOMER.value
-        ),
-        None,
-    )
-    previous_customer_query = previous_customer.body.strip() if previous_customer else ""
-    if metadata.get("route") != "pricing":
-        # A short price follow-up can safely inherit a structured product or
-        # destination from the immediately preceding knowledge question. This
-        # supports “中国有哪些产品” -> “多少钱” without carrying unrelated FAQs.
-        if (
-            metadata.get("route") == "knowledge"
-            and fallback.intent == "pricing"
-            and price_subject_score < 70
-            and previous_customer_query
-            and product_price_subject_score(db, tenant_id, previous_customer_query) >= 70
-        ):
-            return history, "pricing", previous_customer_query[:1000], language
-        if metadata.get("route") == "knowledge":
-            # Knowledge answers can also have terse follow-ups (“给我链接”,
-            # “用量大”, “选择无限的 10 日”).  Reuse the product context while
-            # leaving intent classification to the normal catalogue/scope
-            # checks.  A clearly new destination/product remains standalone.
-            current_is_catalog_query = is_product_catalog_query(
-                db,
-                tenant_id,
-                current_body,
-            )
-            product_context_query = _previous_product_context_query(
-                db,
-                tenant_id,
-                visible,
-                metadata,
-            )
-            if (
-                not current_is_catalog_query
-                and product_context_query
-                and _is_knowledge_followup_message(
-                    current_body,
-                    fallback_intent=fallback.intent,
-                    fallback_reason=fallback.reason,
-                )
-            ):
-                return history, None, product_context_query, language
-            # A bare known destination/model is a valid short continuation
-            # even without a cue word (for example, replying just “日本”).
-            if (
-                not current_is_catalog_query
-                and product_context_query
-                and known_price_subject
-                and len(normalized) <= 24
-                and fallback.intent == "handoff"
-                and fallback.reason == _UNKNOWN_FALLBACK_REASON
-                and not any(
-                    term in normalized
-                    for term in _KNOWLEDGE_FOLLOWUP_OUT_OF_SCOPE_TERMS
-                )
-            ):
-                return history, None, product_context_query, language
-        return history, None, None, None
-
-    if standalone_current_request:
-        return history, "pricing", None, language
-
-    continue_pricing = bool(
-        awaiting == "pricing_filter"
-        or (
-            fallback.intent == "pricing"
-            and (contextual_cue or not known_price_subject)
-        )
-        or (
-            fallback.reason == "本地规则无法可靠分类"
-            and (
-                contextual_cue
-                or known_price_subject
-            )
-        )
-    )
-    if not continue_pricing:
-        return history, None, None, None
-
-    context_query = str(metadata.get("context_query") or "").strip()
-    if not context_query:
-        context_query = previous_customer_query
-    return history, "pricing", context_query[:1000] or None, language
-
-
-def _latest_agent_rental_period(
-    db: Session,
-    conversation_id: int,
-    current_message_id: int,
-) -> RentalPeriod | None:
-    """Read the latest quoted rental period for the active context session.
-
-    Keep this lookup separate from ``_recent_agent_context`` so that the
-    latter's private four-value return contract remains compatible with older
-    callers while the durable period metadata can still be used for follow-up
-    calculations.
-    """
-
-    current = db.get(Message, current_message_id)
-    if current is None:
-        return None
-    session_id = str((current.metadata_json or {}).get(CONTEXT_SESSION_ID_KEY) or "")
-    if not session_id:
-        return None
-    candidates = db.scalars(
-        select(Message)
-        .where(
-            Message.conversation_id == conversation_id,
-            Message.id < current_message_id,
-            Message.direction == MessageDirection.OUTBOUND.value,
-            Message.sender_type == MessageSender.AI.value,
-        )
-        .order_by(Message.created_at.desc(), Message.id.desc())
-        .limit(50)
-    ).all()
-    for message in candidates:
-        metadata = message.metadata_json or {}
-        if str(metadata.get(CONTEXT_SESSION_ID_KEY) or "") != session_id:
-            continue
-        if message.delivery_status == "failed":
-            continue
-        period = rental_period_from_payload(metadata.get("rental_period"))
-        if period is not None:
-            return period
-    return None
+    language = None
+    if visible and visible[-1].sender_type == MessageSender.AI.value:
+        stored = str((visible[-1].metadata_json or {}).get("language") or "").strip()
+        if stored in {"zh-CN", "zh-TW", "en"}:
+            language = stored
+    return history, language
 
 
 def load_conversation(db: Session, tenant_id: int, conversation_id: int) -> Conversation | None:
@@ -614,7 +274,7 @@ def receive_inbound(
     # Persist the latest detected language for staff visibility only. The
     # Agent always derives its reply language from the current message and
     # never treats this contact field as an instruction.
-    detected_language = _detect_language(body) if content_type == "text" else None
+    detected_language = ai_engine.detect_language(body) if content_type == "text" else None
     if detected_language in {"zh-CN", "zh-TW", "en"}:
         contact.language = detected_language
 
@@ -720,27 +380,6 @@ def receive_inbound(
     return InboundResult(conversation=loaded, agent_result=agent_result)
 
 
-def _latest_dialogue_state(db: Session, conversation: Conversation, inbound: Message) -> dict:
-    session_id = (inbound.metadata_json or {}).get(CONTEXT_SESSION_ID_KEY)
-    if not session_id:
-        return {}
-    previous = db.scalars(
-        select(Message).where(
-            Message.tenant_id == conversation.tenant_id,
-            Message.conversation_id == conversation.id,
-            Message.id < inbound.id,
-            Message.sender_type == MessageSender.AI.value,
-            Message.delivery_status != "failed",
-        ).order_by(Message.id.desc()).limit(settings.ai_context_max_messages)
-    ).all()
-    for message in previous:
-        metadata = message.metadata_json or {}
-        state = metadata.get("dialogue_state")
-        if metadata.get(CONTEXT_SESSION_ID_KEY) == session_id and isinstance(state, dict) and state:
-            return state
-    return {}
-
-
 def _process_persisted_inbound(
     db: Session, conversation: Conversation, contact: Contact, inbound: Message,
 ) -> AgentResult | None:
@@ -761,72 +400,24 @@ def _process_persisted_inbound(
     tenant_id, body, content_type = conversation.tenant_id, inbound.body, inbound.content_type
     agent_result = None
     if conversation.ai_enabled and not contact.is_blocked and content_type == "text":
-        automation = process_business_automation(
+        history, preferred_language = _recent_history(db, tenant_id, conversation.id, inbound.id)
+        agent_result = ai_engine.run(
             db,
-            conversation=conversation,
-            contact=contact,
+            tenant_id=tenant_id,
+            conversation_id=conversation.id,
+            customer_name=contact.display_name,
+            customer_phone=contact.phone,
             message=body,
+            history=history,
+            preferred_language=preferred_language,
+        )
+        _store_agent_result(
+            db,
+            conversation,
+            contact,
+            agent_result,
             source_message_id=inbound.id,
         )
-        if automation is not None:
-            automation_language = automation.language
-            automation_reply = normalize_ai_outbound_text(
-                automation.reply,
-                language=automation_language,
-            )
-            agent_result = AgentResult(
-                route=automation.route,
-                answer=automation_reply,
-                handoff=automation.handoff,
-                sources=[],
-                reply_parts=[automation_reply],
-                awaiting_input=automation.awaiting_input,
-                language=automation_language,
-                agent_profile_version_id=automation.agent_profile_version_id,
-            )
-            _store_agent_result(
-                db,
-                conversation,
-                contact,
-                agent_result,
-                source_message_id=inbound.id,
-            )
-        else:
-            history, continuation_intent, context_query, preferred_language = _recent_agent_context(
-                db,
-                tenant_id,
-                conversation.id,
-                inbound.id,
-            )
-            previous_rental_period = (
-                _latest_agent_rental_period(db, conversation.id, inbound.id)
-                if continuation_intent == "pricing" and context_query
-                else None
-            )
-            agent_kwargs = {
-                "tenant_id": tenant_id,
-                "conversation_id": conversation.id,
-                "customer_name": contact.display_name,
-                "customer_phone": contact.phone,
-                "message": body,
-                "history": history,
-                "continuation_intent": continuation_intent,
-                "context_query": context_query,
-                "preferred_language": preferred_language,
-            }
-            if previous_rental_period is not None:
-                agent_kwargs["previous_rental_period"] = previous_rental_period
-            dialogue_state = _latest_dialogue_state(db, conversation, inbound)
-            if dialogue_state:
-                agent_kwargs["previous_dialogue_state"] = dialogue_state
-            agent_result = support_agent_workflow.run(db, **agent_kwargs)
-            _store_agent_result(
-                db,
-                conversation,
-                contact,
-                agent_result,
-                source_message_id=inbound.id,
-            )
     elif conversation.ai_enabled and not contact.is_blocked and content_type != "text":
         agent_result = AgentResult(
             route="handoff",
@@ -904,32 +495,17 @@ def _store_agent_result(
         if (cleaned := _without_customer_source_section(str(part).strip()))
     ]
     safety_reason: str | None = None
-    if any(answer_has_language_mismatch(part, language) for part in raw_parts):
-        safe_answer = support_agent_workflow._handoff_answer(language, insufficient=True)
-        raw_parts = [safe_answer]
-        result.answer = safe_answer
-        result.reply_parts = raw_parts
-        result.sources = []
-        result.handoff = True
-        result.route = "handoff"
-        safety_reason = "language_mismatch"
-    elif not result.handoff and any(answer_implies_handoff(part) for part in raw_parts):
-        result.handoff = True
-        result.route = "handoff"
-        safety_reason = "handoff_text"
     normalized_sources = [
         {
             **source,
-            "title": normalize_ai_outbound_text(
+            "title": normalize_outbound_text(
                 str(source.get("title", "")), language=language
             ),
         }
         for source in result.sources
     ]
     parts = [
-        normalize_ai_outbound_text(str(part), language=language)
-        if result.handoff
-        else format_ai_customer_message(str(part), language=language)
+        normalize_outbound_text(str(part), language=language)
         for part in raw_parts
     ]
     # Commit the complete plan before the first side effect. A lease recovery
@@ -1040,37 +616,6 @@ def _store_agent_result(
                 )
             )
         ai_message_ids.append(ai_message.id)
-    learning_reason = _learning_gap_reason(
-        result,
-        customer_message=source_message.body if source_message is not None else "",
-        safety_reason=safety_reason,
-    )
-    if learning_reason and source_message is not None:
-        try:
-            capture_unresolved_question(
-                db,
-                tenant_id=conversation.tenant_id,
-                conversation_id=conversation.id,
-                customer_message_id=source_message_id,
-                ai_message_id=ai_message_ids[0] if ai_message_ids else None,
-                language=language,
-                reason=learning_reason,
-            )
-        except Exception as exc:
-            db.rollback()
-            db.add(
-                AuditLog(
-                    tenant_id=conversation.tenant_id,
-                    action="knowledge.learning_capture_failed",
-                    entity_type="conversation",
-                    entity_id=str(conversation.id),
-                    details={
-                        "customer_message_id": source_message_id,
-                        "reason": str(exc)[:500],
-                    },
-                )
-            )
-            db.commit()
     conversation = db.get(Conversation, conversation.id)
     if conversation is not None and not result.handoff:
         conversation.ai_route = result.route
@@ -1101,31 +646,6 @@ def send_agent_message(
                 else {}
             ),
         )
-        learning_topic_id: int | None = None
-        try:
-            learned_topic = learn_from_agent_reply(
-                db,
-                conversation_id=conversation.id,
-                user=user,
-                agent_message=message,
-            )
-            learning_topic_id = learned_topic.id if learned_topic is not None else None
-        except Exception as exc:
-            # The customer reply has already been persisted by the Action
-            # framework. Learning must never make a successful human reply
-            # appear failed, so retain the question for a later retry and
-            # record the indexing error separately.
-            db.rollback()
-            db.add(
-                AuditLog(
-                    tenant_id=user.tenant_id,
-                    user_id=user.id,
-                    action="knowledge.learning_failed",
-                    entity_type="conversation",
-                    entity_id=str(conversation.id),
-                    details={"reason": str(exc)[:500]},
-                )
-            )
         db.add(
             AuditLog(
                 tenant_id=user.tenant_id,
@@ -1139,7 +659,6 @@ def send_agent_message(
                     "action_execution_id": (message.metadata_json or {}).get(
                         "action_execution_id"
                     ),
-                    "knowledge_learning_topic_id": learning_topic_id,
                 },
             )
         )
