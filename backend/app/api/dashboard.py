@@ -22,12 +22,19 @@ def dashboard(
     tenant_id = user.tenant_id
     status_rows = db.execute(
         select(Conversation.status, func.count(Conversation.id))
-        .where(Conversation.tenant_id == tenant_id)
+        .where(
+            Conversation.tenant_id == tenant_id,
+            Conversation.archived_at.is_(None),
+        )
         .group_by(Conversation.status)
     ).all()
     route_rows = db.execute(
         select(Conversation.ai_route, func.count(Conversation.id))
-        .where(Conversation.tenant_id == tenant_id, Conversation.ai_route.is_not(None))
+        .where(
+            Conversation.tenant_id == tenant_id,
+            Conversation.archived_at.is_(None),
+            Conversation.ai_route.is_not(None),
+        )
         .group_by(Conversation.ai_route)
     ).all()
     total_contacts = db.scalar(select(func.count(Contact.id)).where(Contact.tenant_id == tenant_id)) or 0
@@ -46,7 +53,10 @@ def dashboard(
             selectinload(Conversation.assigned_team),
             selectinload(Conversation.assigned_user),
         )
-        .where(Conversation.tenant_id == tenant_id)
+        .where(
+            Conversation.tenant_id == tenant_id,
+            Conversation.archived_at.is_(None),
+        )
         .order_by(Conversation.updated_at.desc())
         .limit(5)
     ).all()

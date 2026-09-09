@@ -20,6 +20,7 @@ class Settings(BaseSettings):
 
     app_name: str = "RelayDesk"
     environment: str = "local"
+    deployment_id: str = "development"
     host: str = "0.0.0.0"
     port: int = 8000
     database_url: str = "sqlite:///./data/agentdesk.db"
@@ -34,11 +35,24 @@ class Settings(BaseSettings):
     database_pool_use_lifo: bool = True
     database_connect_timeout_seconds: int = Field(default=10, ge=1, le=120)
     admin_email: str = "admin@local.test"
-    admin_password: str = "replace-with-a-strong-password"
+    admin_password: str = "ChangeMe123!"
     session_hours: int = 12
     seed_demo_data: bool = True
     max_agent_seats: int = 5
     default_locale: Literal["zh-CN", "zh-TW"] = "zh-TW"
+
+    # Login abuse protection. Production must provide a stable HMAC secret so
+    # challenges and privacy-preserving Redis keys remain valid across workers
+    # and restarts. Local development uses an ephemeral process secret.
+    auth_security_enabled: bool = True
+    auth_redis_url: str | None = Field(default=None, repr=False)
+    auth_failure_window_seconds: int = Field(default=900, ge=60, le=86400)
+    auth_captcha_threshold: int = Field(default=5, ge=1, le=100)
+    auth_lockout_threshold: int = Field(default=10, ge=2, le=200)
+    auth_lockout_seconds: int = Field(default=900, ge=60, le=86400)
+    auth_captcha_ttl_seconds: int = Field(default=300, ge=60, le=1800)
+    auth_altcha_cost: int = Field(default=5000, ge=100, le=100000)
+    auth_altcha_hmac_secret: str | None = Field(default=None, repr=False)
 
     ai_context_inactivity_minutes: int = Field(default=30, ge=1, le=1440)
     ai_context_max_messages: int = Field(default=40, ge=4, le=200)
@@ -56,6 +70,26 @@ class Settings(BaseSettings):
     openai_base_url: str | None = None
     openai_model: str = ""
     openai_embedding_model: str = ""
+    # Keep request-shape choices explicit because OpenAI-compatible gateways
+    # can expose a model in /models while supporting only one generation API.
+    openai_api_mode: Literal["chat", "responses"] = "chat"
+    openai_backup_model: str = ""
+    openai_backup_api_mode: Literal["chat", "responses"] = "chat"
+    openai_reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"] | None = None
+    openai_parallel_tool_calls_mode: Literal["caller", "omit", "enabled", "disabled"] = "disabled"
+    ai_model_timeout_seconds: int = Field(default=20, ge=1, le=60)
+    ai_turn_timeout_seconds: int = Field(default=45, ge=5, le=120)
+    ai_max_model_calls_per_turn: int = Field(default=4, ge=1, le=8)
+    ai_model_cooldown_seconds: int = Field(default=30, ge=1, le=300)
+    order_lookup_enabled: bool = False
+    order_lookup_endpoint_id: int | None = None
+    agent_learning_mode: Literal["review", "disabled"] = "review"
+    webhook_worker_interval_seconds: int = Field(default=2, ge=1, le=60)
+    webhook_processing_mode: Literal["durable", "inline"] = "durable"
+    webhook_retry_base_seconds: int = Field(default=5, ge=1, le=300)
+    webhook_max_attempts: int = Field(default=5, ge=1, le=20)
+    webhook_lease_seconds: int = Field(default=120, ge=60, le=900)
+    product_price_max_age_hours: int = Field(default=24, ge=1, le=720)
     # Embeddings are intentionally explicit.  New deployments use the local
     # multilingual model by default; the legacy hash provider remains
     # available only for SQLite regression fixtures and must never be mixed
@@ -156,6 +190,10 @@ class Settings(BaseSettings):
     @property
     def knowledge_sync_time(self) -> str:
         return f"{self.knowledge_sync_hour:02d}:{self.knowledge_sync_minute:02d}"
+
+    @property
+    def auth_security_redis_url(self) -> str:
+        return self.auth_redis_url or self.knowledge_redis_url
 
 
 @lru_cache

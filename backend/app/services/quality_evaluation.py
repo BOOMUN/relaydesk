@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from statistics import fmean
@@ -50,8 +51,8 @@ def load_realistic_suite(path: str | Path | None = None) -> dict[str, Any]:
     with suite_path.open("r", encoding="utf-8") as handle:
         payload = json.load(handle)
     cases = payload.get("cases")
-    if not isinstance(cases, list) or not 30 <= len(cases) <= 50:
-        raise ValueError("真实问答集必须包含 30–50 条案例")
+    if not isinstance(cases, list) or not 1 <= len(cases) <= 500:
+        raise ValueError("真实问答集必须包含 1–500 条案例")
     required = {"id", "category", "query", "expected_route", "expected_language", "expected_handoff"}
     for case in cases:
         if not required.issubset(case):
@@ -122,17 +123,12 @@ def _intent_metrics(
             query = str(case["query"])
             expected = str(case["expected_route"])
             try:
-                decision = workflow._classify(
-                    {
-                        "tenant_id": tenant_id,
-                        "message": query,
-                        "effective_message": query,
-                        "history": [],
-                        "forced_intent": None,
-                        "preferred_language": None,
-                    }
+                decision = workflow.run(
+                    db, tenant_id=tenant_id, conversation_id=-(10000 + len(results)),
+                    customer_name="Evaluation customer", customer_phone="",
+                    message=query, history=[],
                 )
-                predicted = str(decision.get("intent", "handoff"))
+                predicted = str(decision.route)
                 error = None
             except Exception as exc:  # pragma: no cover - defensive live-model guard
                 predicted = "error"
@@ -407,16 +403,56 @@ def run_quality_evaluation(
     }
 
 
+def grade_answer_content(answer: str, rules: dict[str, Any]) -> dict[str, Any]:
+    """Check labelled answer facts instead of treating correct routing as quality.
+
+    These are explicit regression checks, not a claim of complete semantic
+    entailment. Unlabelled cases are reported as ungraded, never as 100% correct.
+    """
+    if not rules:
+        return {"graded": False, "passed": None, "failures": []}
+    failures: list[str] = []
+    if not answer.strip():
+        failures.append("empty_answer")
+    lowered = answer.casefold()
+    for phrase in rules.get("required_phrases", []):
+        if str(phrase).casefold() not in lowered:
+            failures.append(f"missing_fact:{phrase}")
+    for phrase in rules.get("forbidden_phrases", []):
+        if str(phrase).casefold() in lowered:
+            failures.append(f"forbidden_fact:{phrase}")
+    for number in rules.get("required_numbers", []):
+        if not re.search(r"(?<![\d.])" + re.escape(str(number)) + r"(?!\d|\.\d)", answer):
+            failures.append(f"wrong_or_missing_number:{number}")
+    links = {url.rstrip(".,，。;；") for url in re.findall(r"https?://[^\s<>\]）)]+", answer)}
+    for url in rules.get("required_links", []):
+        if str(url) not in links:
+            failures.append(f"missing_link:{url}")
+    if "allowed_links" in rules and links - set(rules["allowed_links"]):
+        failures.append("unapproved_link")
+    if len(answer) > int(rules.get("max_chars", 100000)):
+        failures.append("answer_too_long")
+    prose = re.sub(r"https?://[^\s<>\]）)]+", "", answer)
+    if len(re.findall(r"[?？]", prose)) > int(rules.get("max_questions", 100)):
+        failures.append("too_many_questions")
+    return {"graded": True, "passed": not failures, "failures": failures}
+
+
 def run_realistic_evaluation(
     db: Session,
     tenant_id: int,
     *,
     live_model: bool = False,
     suite_path: str | Path | None = None,
+    case_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Run the end-to-end labelled question set without sending messages."""
 
     suite = load_realistic_suite(suite_path)
+    if case_ids:
+        suite = {**suite, "cases": [case for case in suite["cases"] if case["id"] in case_ids]}
+        if not suite["cases"]:
+            raise ValueError("No evaluation cases matched the requested IDs")
     workflow = SupportAgentWorkflow()
     if not live_model:
         workflow.model = None
@@ -426,20 +462,49 @@ def run_realistic_evaluation(
         for case in suite["cases"]:
             started = perf_counter()
             query = str(case["query"])
+            answer_text = ""
+            turn_results: list[dict[str, Any]] = []
+            diagnostics: dict[str, Any] = {}
             try:
-                answer = workflow.run(
-                    db,
-                    tenant_id=tenant_id,
-                    conversation_id=-(len(results) + 1),
-                    customer_name="Evaluation customer",
-                    customer_phone="",
-                    message=query,
-                    history=[],
-                )
+                history = list(case.get("history", []))
+                dialogue_state: dict[str, Any] = {}
+                turns = case.get("turns") or [query]
+                for turn_input in turns:
+                    turn_query = str(turn_input.get("content", "")) if isinstance(turn_input, dict) else str(turn_input)
+                    parameters = dict(
+                        tenant_id=tenant_id,
+                        conversation_id=-(len(results) + 1),
+                        customer_name="Evaluation customer",
+                        customer_phone="",
+                        message=turn_query,
+                        history=history,
+                    )
+                    if dialogue_state:
+                        parameters["previous_dialogue_state"] = dialogue_state
+                    answer = workflow.run(db, **parameters)
+                    dialogue_state = dict(getattr(answer, "dialogue_state", {}) or {})
+                    answer_text = str(answer.answer)
+                    turn_rules = turn_input.get("expected_answer", {}) if isinstance(turn_input, dict) else {}
+                    turn_results.append({
+                        "query": turn_query, "answer": answer_text,
+                        "route": answer.route, "awaiting_input": answer.awaiting_input,
+                        "dialogue_state": dialogue_state,
+                        "model_diagnostics": dict(getattr(answer, "model_diagnostics", {}) or {}),
+                        "content_quality": grade_answer_content(answer_text, turn_rules),
+                    })
+                    history = [*history, f"customer: {turn_query}", f"assistant: {answer_text}"]
                 predicted_route = str(answer.route)
                 predicted_language = str(answer.language or _detect_language(query))
                 predicted_handoff = bool(answer.handoff)
                 source_count = len(answer.sources)
+                all_diagnostics = [item["model_diagnostics"] for item in turn_results]
+                diagnostics = {
+                    "calls": [call for item in all_diagnostics for call in item.get("calls", [])],
+                    "call_count": sum(item.get("call_count", 0) for item in all_diagnostics),
+                    "fallback_used": any(item.get("fallback_used", False) for item in all_diagnostics),
+                    "failure_stage": next((item.get("failure_stage") for item in all_diagnostics if item.get("failure_stage")), None),
+                    "elapsed_ms": sum(item.get("elapsed_ms", 0) for item in all_diagnostics),
+                }
                 error = None
             except Exception as exc:  # pragma: no cover - defensive report path
                 predicted_route = "error"
@@ -448,6 +513,17 @@ def run_realistic_evaluation(
                 source_count = 0
                 error = type(exc).__name__
             elapsed_ms = round((perf_counter() - started) * 1000, 2)
+            content_quality = grade_answer_content(answer_text, case.get("expected_answer", {}))
+            graded_turns = [item["content_quality"] for item in turn_results if item["content_quality"]["graded"]]
+            if graded_turns:
+                content_quality["graded"] = True
+                content_quality["passed"] = content_quality["passed"] is not False and all(item["passed"] for item in graded_turns)
+                content_quality["failures"].extend(
+                    f"turn:{failure}" for item in graded_turns for failure in item["failures"]
+                )
+            if error:
+                content_quality["passed"] = False
+                content_quality["failures"].append(f"workflow_error:{error}")
             results.append(
                 {
                     "id": case["id"],
@@ -463,6 +539,12 @@ def run_realistic_evaluation(
                     "predicted_handoff": predicted_handoff,
                     "handoff_correct": predicted_handoff == bool(case["expected_handoff"]),
                     "source_count": source_count,
+                    "answer": answer_text,
+                    "turns": turn_results,
+                    "content_quality": content_quality,
+                    "review_mode": case.get("review_mode", "automated"),
+                    "review_note": case.get("review_note"),
+                    "model_diagnostics": diagnostics,
                     "latency_ms": elapsed_ms,
                     "error": error,
                 }
@@ -499,6 +581,14 @@ def run_realistic_evaluation(
         "live_model": live_model,
         "case_count": len(results),
         "metrics": {
+            "answer_graded_case_count": sum(item["content_quality"]["graded"] for item in results),
+            "answer_content_pass_pct": (
+                _percentage(
+                    sum(item["content_quality"]["passed"] is True for item in results if item["content_quality"]["graded"]),
+                    sum(item["content_quality"]["graded"] for item in results),
+                ) if any(item["content_quality"]["graded"] for item in results) else None
+            ),
+            "fallback_case_count": sum(bool(item["model_diagnostics"].get("fallback_used")) for item in results),
             "route_accuracy_pct": pct("route_correct"),
             "language_accuracy_pct": pct("language_correct"),
             "handoff_accuracy_pct": pct("handoff_correct"),

@@ -434,9 +434,13 @@ def test_web_search_requires_published_policy_and_adds_citations(
     )
     assert calls and calls[-1][1] == ["trusted.example"]
     outbound = enabled["conversation"]["messages"][-1]
-    assert "https://support.trusted.example/warranty" in outbound["body"]
-    assert "參考來源" in outbound["body"]
+    assert "https://support.trusted.example/warranty" not in outbound["body"]
+    assert "參考來源" not in outbound["body"]
     assert outbound["metadata_json"]["sources"][0]["source_type"] == "web_search"
+    assert (
+        outbound["metadata_json"]["sources"][0]["source_url"]
+        == "https://support.trusted.example/warranty"
+    )
 
 
 def test_web_search_provider_rejects_redirects_and_filters_domains(monkeypatch):

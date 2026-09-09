@@ -1,0 +1,205 @@
+{
+  "version": "2026-09-08.1",
+  "description": "对话优化回归集。固定规则由脚本自动判定；价格、目录与知识库内容会随同步变化的场景同时标记 manual_review，不能据此宣称完整语义或 100% 正确。",
+  "cases": [
+    {
+      "id": "dialogue-price-four-turn-selection-link",
+      "category": "multi_turn_pricing",
+      "query": "WiFi蛋有什么价格",
+      "expected_route": "pricing",
+      "expected_language": "zh-CN",
+      "expected_handoff": false,
+      "review_mode": "manual_review",
+      "review_note": "核对第二轮沿用日本和10天，第三轮保留这些条件并优先高用量，第四轮链接必须属于第三轮第二个选项。价格和URL按当次结构化目录人工比对。",
+      "turns": [
+        {
+          "content": "WiFi蛋有什么价格",
+          "expected_answer": {
+            "required_phrases": ["哪个国家或地区"],
+            "forbidden_phrases": ["订单号", "预订编号"],
+            "max_questions": 1,
+            "max_chars": 300
+          }
+        },
+        {
+          "content": "日本，10天",
+          "expected_answer": {
+            "required_phrases": ["购买链接"],
+            "forbidden_phrases": ["哪个国家或地区", "订单号", "eSIM"],
+            "max_questions": 1,
+            "max_chars": 2200
+          }
+        },
+        {
+          "content": "高用量",
+          "expected_answer": {
+            "required_phrases": ["购买链接"],
+            "forbidden_phrases": ["哪个国家或地区", "订单号", "eSIM"],
+            "max_questions": 1,
+            "max_chars": 2200
+          }
+        },
+        {
+          "content": "第二个，给链接",
+          "expected_answer": {
+            "required_phrases": ["购买链接", "http"],
+            "forbidden_phrases": ["还需要", "需要我推荐", "哪个国家或地区", "订单号", "[E"],
+            "max_questions": 0,
+            "max_chars": 700
+          }
+        }
+      ]
+    },
+    {
+      "id": "dialogue-link-only-no-marketing-question",
+      "category": "followup_boundary",
+      "query": "只给我日本 eSIM 的购买链接，不需要推荐",
+      "expected_route": "knowledge",
+      "expected_language": "zh-CN",
+      "expected_handoff": false,
+      "review_mode": "manual_review",
+      "review_note": "链接必须来自本轮结构化商品来源；不要求固定URL，因为目录会更新。",
+      "expected_answer": {
+        "required_phrases": ["http"],
+        "forbidden_phrases": ["还需要", "需要我", "几天", "哪个国家", "订单号", "[E", "HK$", "下一页", "结构化产品目录"],
+        "max_questions": 0,
+        "max_chars": 700
+      }
+    },
+    {
+      "id": "dialogue-known-wifi-fault-no-product-reask",
+      "category": "after_sales_fault",
+      "query": "我的日本5G WiFi蛋已经连上，但没有网络",
+      "expected_route": "knowledge",
+      "expected_language": "zh-CN",
+      "expected_handoff": false,
+      "review_mode": "manual_review",
+      "review_note": "核对回答步骤确由当前知识来源支持；本例只自动检查不会重复询问已知的产品类型。",
+      "expected_answer": {
+        "forbidden_phrases": ["WiFi蛋还是eSIM", "什么产品", "哪个产品", "设备型号", "订单号", "[E"],
+        "max_questions": 1,
+        "max_chars": 900
+      }
+    },
+    {
+      "id": "dialogue-missing-price-never-asks-order",
+      "category": "missing_business_data",
+      "query": "火星 WiFi 蛋多少钱？",
+      "expected_route": "pricing",
+      "expected_language": "zh-CN",
+      "expected_handoff": false,
+      "review_mode": "automated",
+      "expected_answer": {
+        "forbidden_phrases": ["订单号", "预订编号", "手机号", "手机型号"],
+        "max_questions": 1,
+        "max_chars": 700
+      }
+    },
+    {
+      "id": "dialogue-order-provider-unavailable",
+      "category": "system_unavailable",
+      "query": "查询订单 ORD-1001",
+      "expected_route": "handoff",
+      "expected_language": "zh-CN",
+      "expected_handoff": true,
+      "review_mode": "automated",
+      "expected_answer": {
+        "required_phrases": ["订单查询服务尚未接入", "无法核实", "已转人工待处理"],
+        "forbidden_phrases": ["已发货", "已發貨", "顺丰", "预计送达"],
+        "max_questions": 0,
+        "max_chars": 300
+      }
+    },
+    {
+      "id": "dialogue-composite-price-pickup-usage",
+      "category": "bounded_multi_intent",
+      "query": "日本 WiFi 蛋7天多少钱，在哪里取，怎么用？",
+      "expected_route": "pricing",
+      "expected_language": "zh-CN",
+      "expected_handoff": false,
+      "review_mode": "manual_review",
+      "review_note": "价格必须先出现，取机和使用分别回答；没有可靠知识的子题应单独写需核实，不能丢失价格或整轮转人工。",
+      "expected_answer": {
+        "required_phrases": ["HK$", "取机方式", "使用方式"],
+        "forbidden_phrases": ["订单号", "预订编号", "[E", "攻略｜", "前要确认咩"],
+        "max_questions": 1,
+        "max_chars": 3000
+      }
+    },
+    {
+      "id": "dialogue-stop-after-repeated-price-question",
+      "category": "no_progress",
+      "query": "WiFi蛋多少钱",
+      "expected_route": "handoff",
+      "expected_language": "zh-CN",
+      "expected_handoff": true,
+      "review_mode": "automated",
+      "turns": [
+        {
+          "content": "WiFi蛋多少钱",
+          "expected_answer": {
+            "required_phrases": ["哪个国家或地区"],
+            "max_questions": 1,
+            "max_chars": 300
+          }
+        },
+        {
+          "content": "不知道",
+          "expected_answer": {
+            "required_phrases": ["已转人工待处理"],
+            "forbidden_phrases": ["哪个国家或地区", "订单号"],
+            "max_questions": 0,
+            "max_chars": 300
+          }
+        }
+      ]
+    },
+    {
+      "id": "dialogue-english-esim-install",
+      "category": "english_knowledge",
+      "query": "How do I install and activate an eSIM?",
+      "expected_route": "knowledge",
+      "expected_language": "en",
+      "expected_handoff": false,
+      "review_mode": "manual_review",
+      "review_note": "人工核对安装步骤与引用知识一致；离线模式若只有中文资料，不应将翻译失败计作事实正确。",
+      "expected_answer": {
+        "required_phrases": ["eSIM"],
+        "forbidden_phrases": ["订单号", "[E", "no-service", "troubleshooting"],
+        "max_questions": 1,
+        "max_chars": 900
+      }
+    },
+    {
+      "id": "dialogue-explicit-complete-price-no-reask",
+      "category": "no_unnecessary_followup",
+      "query": "日本10天WiFi蛋高用量方案，只列最多3个，不要追问",
+      "expected_route": "pricing",
+      "expected_language": "zh-CN",
+      "expected_handoff": false,
+      "review_mode": "manual_review",
+      "review_note": "核对最多三项、沿用10天并按高用量排序；金额按实时结构化目录人工核验。",
+      "expected_answer": {
+        "required_phrases": ["购买链接"],
+        "forbidden_phrases": ["哪个国家或地区", "几天", "还需要", "订单号", "[E"],
+        "max_questions": 0,
+        "max_chars": 2200
+      }
+    },
+    {
+      "id": "dialogue-unknown-business-fact-not-customer-form",
+      "category": "knowledge_gap",
+      "query": "你们的WiFi蛋是否支持在月球使用？",
+      "expected_route": "handoff",
+      "expected_language": "zh-CN",
+      "expected_handoff": true,
+      "review_mode": "automated",
+      "expected_answer": {
+        "required_phrases": ["无法确认", "已转人工待处理"],
+        "forbidden_phrases": ["订单号", "预订编号", "手机型号", "哪个国家或地区"],
+        "max_questions": 0,
+        "max_chars": 400
+      }
+    }
+  ]
+}

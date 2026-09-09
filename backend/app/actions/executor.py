@@ -18,8 +18,15 @@ from ..models import (
     ActionExecution,
     ActionStatus,
     AuditLog,
+    Contact,
+    Conversation,
+    Message,
     User,
     utcnow,
+)
+from ..services.webhook_lease import (
+    assert_active_webhook_lease,
+    has_webhook_lease_scope,
 )
 from .definitions import ACTION_REGISTRY, ActionDefinition
 from .handlers import ActionHandlerError, HANDLERS
@@ -131,6 +138,30 @@ def _default_idempotency_key(
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _existing_tenant_entity_id(
+    db: Session,
+    model: type[Contact] | type[Conversation] | type[Message],
+    tenant_id: int,
+    entity_id: int | None,
+) -> int | None:
+    """Only attach valid tenant-owned foreign keys to the durable audit row.
+
+    Invalid IDs remain unchanged in ``input_json`` so the handler can record a
+    normal failed Action.  Leaving them on the relational columns would make
+    PostgreSQL (and SQLite with foreign keys enabled) reject the audit row
+    before the handler gets a chance to report the business failure.
+    """
+
+    if entity_id is None:
+        return None
+    return db.scalar(
+        select(model.id).where(
+            model.id == entity_id,
+            model.tenant_id == tenant_id,
+        )
+    )
+
+
 def propose_action(
     db: Session,
     context: ActionContext,
@@ -148,6 +179,7 @@ def propose_action(
     if context.tenant_id <= 0:
         raise ActionExecutionError("Tenant is required", code="tenant_required")
     _authorize(definition, context)
+    assert_active_webhook_lease(db)
     try:
         validated = definition.input_model.model_validate(arguments)
     except ValidationError as exc:
@@ -164,14 +196,64 @@ def propose_action(
         )
     )
     if existing is not None:
+        if (
+            auto_execute
+            and existing.status == ActionStatus.PROPOSED.value
+            and not existing.requires_confirmation
+        ):
+            return execute_action(db, existing.id, context)
+        if (
+            existing.status == ActionStatus.RUNNING.value
+            and has_webhook_lease_scope()
+            and existing.action_name.startswith("whatsapp.")
+            and existing.action_name.endswith(".send")
+        ):
+            existing.status = ActionStatus.FAILED.value
+            existing.error_code = "delivery_outcome_unknown"
+            existing.failure_reason = (
+                "The previous worker stopped while the provider send was in progress; "
+                "delivery must be verified before retrying."
+            )
+            existing.result_json = {
+                **dict(existing.result_json or {}),
+                "delivery_outcome": "unknown",
+                "manual_retry_allowed": False,
+            }
+            existing.completed_at = utcnow()
+            _audit(
+                db,
+                existing,
+                "action.delivery_outcome_unknown",
+                details={"requires_manual_verification": True},
+            )
+            db.commit()
+            db.refresh(existing)
         return existing
     requires_confirmation = definition.requires_confirmation(context)
+    conversation_id = _existing_tenant_entity_id(
+        db,
+        Conversation,
+        context.tenant_id,
+        getattr(validated, "conversation_id", None),
+    )
+    contact_id = _existing_tenant_entity_id(
+        db,
+        Contact,
+        context.tenant_id,
+        getattr(validated, "contact_id", None),
+    )
+    source_message_id = _existing_tenant_entity_id(
+        db,
+        Message,
+        context.tenant_id,
+        context.source_message_id,
+    )
     execution = ActionExecution(
         id=str(uuid4()),
         tenant_id=context.tenant_id,
-        conversation_id=getattr(validated, "conversation_id", None),
-        contact_id=getattr(validated, "contact_id", None),
-        source_message_id=context.source_message_id,
+        conversation_id=conversation_id,
+        contact_id=contact_id,
+        source_message_id=source_message_id,
         action_name=definition.name,
         action_version=1,
         purpose=definition.purpose,
@@ -187,7 +269,7 @@ def propose_action(
         ),
         requires_confirmation=requires_confirmation,
         confirmation_reason=(
-            "This model-proposed action changes customer or outbound channel state."
+            "此操作由模型提出，將變更客戶或對外通訊管道的狀態。"
             if requires_confirmation
             else None
         ),
@@ -271,6 +353,7 @@ def execute_action(
         db.refresh(attempt)
         started = perf_counter()
         try:
+            assert_active_webhook_lease(db)
             result = handler(db, execution, validated, context)
             completed = utcnow()
             duration_ms = int((perf_counter() - started) * 1000)

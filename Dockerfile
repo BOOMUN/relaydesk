@@ -15,6 +15,8 @@ RUN python -m pip install --upgrade pip \
 
 COPY --chown=agentdesk:agentdesk backend ./backend
 COPY --chown=agentdesk:agentdesk frontend/dist ./frontend/dist
+COPY --chown=agentdesk:agentdesk alembic.ini ./alembic.ini
+COPY --chown=agentdesk:agentdesk migrations ./migrations
 
 RUN mkdir -p /app/data && chown agentdesk:agentdesk /app/data
 

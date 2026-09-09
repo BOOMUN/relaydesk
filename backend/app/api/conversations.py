@@ -10,8 +10,9 @@ from ..channels import ChannelProviderError
 from ..config import settings
 from ..database import get_db
 from ..dependencies import get_current_user, require_roles
-from ..models import ActionStatus, AuditLog, Contact, Conversation, Message, Team, User, UserRole, QuickReply, utcnow
+from ..models import ActionStatus, AuditLog, Contact, Conversation, Message, QuickReply, Team, TeamMember, User, UserRole, utcnow
 from ..schemas import (
+    AgentCreate,
     AgentResponse,
     ConversationActivity,
     ConversationDetail,
@@ -29,6 +30,7 @@ from ..schemas import (
     TeamResponse,
     WorkspaceResponse,
 )
+from ..security import hash_password
 from ..services.conversations import (
     DeliveryConflictError,
     load_conversation,
@@ -111,7 +113,10 @@ def list_conversations(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    predicates = [Conversation.tenant_id == user.tenant_id]
+    predicates = [
+        Conversation.tenant_id == user.tenant_id,
+        Conversation.archived_at.is_(None),
+    ]
     if status_filter and status_filter != "all":
         predicates.append(Conversation.status == status_filter)
     if view == "mine":
@@ -126,7 +131,11 @@ def list_conversations(
         predicates.append(Conversation.assigned_team_id == team_id)
     if assigned_user_id is not None:
         predicates.append(Conversation.assigned_user_id == assigned_user_id)
-    if priority:
+    if priority == "normal":
+        predicates.append(Conversation.priority.in_(("low", "normal")))
+    elif priority == "high":
+        predicates.append(Conversation.priority.in_(("high", "urgent")))
+    elif priority:
         predicates.append(Conversation.priority == priority)
     if search:
         pattern = f"%{search.strip()}%"
@@ -191,7 +200,10 @@ def list_conversations(
 
 @router.get("/inbox/stats", response_model=InboxStats)
 def inbox_stats(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    base = select(Conversation).where(Conversation.tenant_id == user.tenant_id)
+    base = select(Conversation).where(
+        Conversation.tenant_id == user.tenant_id,
+        Conversation.archived_at.is_(None),
+    )
     def count(*extra):
         return int(db.scalar(select(func.count()).select_from(base.where(*extra).subquery())) or 0)
 
@@ -290,6 +302,48 @@ def update_conversation(
     refreshed = load_conversation(db, user.tenant_id, conversation_id)
     assert refreshed is not None
     return serialize_conversation(refreshed, detail=True)
+
+
+@router.delete("/conversations/{conversation_id}", status_code=status.HTTP_204_NO_CONTENT)
+def archive_conversation(
+    conversation_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    conversation = load_conversation(db, user.tenant_id, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    if conversation.archived_at is not None:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    previous_status = conversation.status
+    _run_user_action(
+        db,
+        user,
+        "conversation.update",
+        {
+            "conversation_id": conversation.id,
+            "status": "solved",
+            "reason": "manual_archive",
+        },
+    )
+    conversation = db.get(Conversation, conversation.id)
+    assert conversation is not None
+    conversation.archived_at = utcnow()
+    conversation.unread_count = 0
+    conversation.updated_at = utcnow()
+    db.add(
+        AuditLog(
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            action="conversation.archived",
+            entity_type="conversation",
+            entity_id=str(conversation.id),
+            details={"previous_status": previous_status},
+        )
+    )
+    db.commit()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/conversations/{conversation_id}/messages", response_model=MessageResponse)
@@ -434,6 +488,85 @@ def list_agents(
     return db.scalars(
         select(User).where(User.tenant_id == user.tenant_id, User.is_active.is_(True)).order_by(User.name)
     ).all()
+
+
+@router.post(
+    "/agents",
+    response_model=AgentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_agent(
+    payload: AgentCreate,
+    user: User = Depends(require_roles(UserRole.ADMIN)),
+    db: Session = Depends(get_db),
+):
+    existing = db.scalar(
+        select(User.id).where(func.lower(User.email) == payload.email)
+    )
+    if existing is not None:
+        raise HTTPException(status_code=409, detail="该登录邮箱已被使用")
+
+    active_agents = db.scalar(
+        select(func.count(User.id)).where(
+            User.tenant_id == user.tenant_id,
+            User.is_active.is_(True),
+        )
+    ) or 0
+    if active_agents >= settings.max_agent_seats:
+        raise HTTPException(status_code=409, detail="客服席位已满，请先停用其他账号")
+
+    team = None
+    if payload.team_id is not None:
+        team = db.scalar(
+            select(Team).where(
+                Team.id == payload.team_id,
+                Team.tenant_id == user.tenant_id,
+            )
+        )
+        if team is None:
+            raise HTTPException(status_code=404, detail="团队不存在")
+    else:
+        team = db.scalar(
+            select(Team)
+            .where(Team.tenant_id == user.tenant_id)
+            .order_by(Team.is_default.desc(), Team.name)
+            .limit(1)
+        )
+
+    account = User(
+        tenant_id=user.tenant_id,
+        name=payload.name,
+        email=payload.email,
+        password_hash=hash_password(payload.password),
+        role=payload.role,
+        is_active=True,
+    )
+    db.add(account)
+    try:
+        db.flush()
+        if team is not None:
+            db.add(TeamMember(team_id=team.id, user_id=account.id))
+        db.add(
+            AuditLog(
+                tenant_id=user.tenant_id,
+                user_id=user.id,
+                action="user.created",
+                entity_type="user",
+                entity_id=str(account.id),
+                details={
+                    "name": account.name,
+                    "email": account.email,
+                    "role": account.role,
+                    "team_id": team.id if team is not None else None,
+                },
+            )
+        )
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="账号创建失败，邮箱或团队成员关系重复") from exc
+    db.refresh(account)
+    return account
 
 
 @router.get("/conversations/{conversation_id}/activity", response_model=list[ConversationActivity])

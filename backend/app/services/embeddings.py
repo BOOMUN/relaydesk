@@ -4,6 +4,7 @@ import hashlib
 import math
 import re
 import time
+from importlib.metadata import PackageNotFoundError, version
 from functools import lru_cache
 from typing import Any
 
@@ -135,6 +136,20 @@ def configured_embedding_model() -> str:
     """Return the one model allowed for newly indexed/query vectors."""
 
     return settings.configured_embedding_model
+
+
+def embedding_fingerprint(model_name: str | None = None) -> str:
+    """Track runtime changes (including pooling changes) alongside model names."""
+    name = model_name or settings.configured_embedding_model
+    if name == LOCAL_EMBEDDING_MODEL:
+        return "local-hash-v1:384"
+    package = "fastembed" if settings.embedding_provider == "fastembed" else "langchain-openai"
+    try:
+        runtime_version = version(package)
+    except PackageNotFoundError:
+        runtime_version = "unavailable"
+    identity = f"{name}|{settings.embedding_dimensions}|{package}|{runtime_version}"
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()[:24]
 
 
 def get_embeddings(*, model_name: str | None = None) -> tuple[Embeddings, str]:

@@ -1,0 +1,29 @@
+INFO:     127.0.0.1:62061 - "GET /api/health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64473 - "POST /api/auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64473 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:65373 - "POST /api/auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:65373 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53015 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53015 - "GET /assets/index-CMDRmgm-.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51765 - "GET /assets/index-CWTpn3Hx.css HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53015 - "GET /api/auth/me HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:53015 - "POST /api/auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53015 - "GET /api/health/ai HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51765 - "GET /api/teams HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52331 - "GET /api/quick-replies HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56891 - "GET /api/agents HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58518 - "GET /api/whatsapp/templates?status=APPROVED HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53444 - "GET /api/inbox/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53444 - "GET /api/conversations?view=all&sort=newest&page=1&page_size=30 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53444 - "PATCH /api/conversations/7 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49187 - "GET /api/automation/sessions?conversation_id=7&limit=20 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52705 - "GET /api/automation/conversations/7/identity-verifications HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53768 - "GET /api/inbox/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51440 - "GET /api/contacts/7/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:57532 - "GET /api/conversations/7/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61491 - "GET /api/actions?conversation_id=7&limit=50 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61491 - "GET /api/contacts/7/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:61491 - "GET /api/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57532 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57532 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56640 - "POST /api/agent-preview HTTP/1.1" 200 OK

@@ -2,12 +2,199 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from backend.app.config import settings
 from backend.app.services.agent import (
     VIP_PLAN_ANSWER_ZH,
     VIP_PLAN_SOURCE,
     _detect_language,
     format_ai_customer_message,
 )
+
+
+def test_admin_can_create_login_account_and_new_account_uses_existing_auth(
+    authenticated_client: TestClient,
+):
+    created = authenticated_client.post(
+        "/api/agents",
+        json={
+            "name": "客服二号",
+            "email": "agent.two@test.local",
+            "password": "AgentPassword123!",
+            "role": "agent",
+        },
+    )
+    assert created.status_code == 201
+    assert created.json() == {
+        "id": created.json()["id"],
+        "name": "客服二号",
+        "email": "agent.two@test.local",
+        "role": "agent",
+    }
+    assert "password" not in created.json()
+
+    duplicate = authenticated_client.post(
+        "/api/agents",
+        json={
+            "name": "重复账号",
+            "email": "AGENT.TWO@test.local",
+            "password": "AnotherPassword123!",
+            "role": "agent",
+        },
+    )
+    assert duplicate.status_code == 409
+
+    assert authenticated_client.post("/api/auth/logout").status_code == 204
+    login = authenticated_client.post(
+        "/api/auth/login",
+        json={"email": "agent.two@test.local", "password": "AgentPassword123!"},
+    )
+    assert login.status_code == 200
+    assert login.json()["user"]["name"] == "客服二号"
+    assert login.json()["user"]["role"] == "agent"
+
+    forbidden = authenticated_client.post(
+        "/api/agents",
+        json={
+            "name": "不应创建",
+            "email": "forbidden@test.local",
+            "password": "ForbiddenPassword123!",
+            "role": "agent",
+        },
+    )
+    assert forbidden.status_code == 403
+
+
+def test_admin_can_permanently_delete_contact_and_related_customer_records(
+    authenticated_client: TestClient,
+):
+    from sqlalchemy import select
+
+    from backend.app.database import SessionLocal
+    from backend.app.main import app
+    from backend.app.models import (
+        ActionExecution,
+        AuditLog,
+        ChannelContactIdentity,
+        Contact,
+        Conversation,
+        KnowledgeLearningEvent,
+        Message,
+    )
+
+    created = authenticated_client.post(
+        "/api/demo/inbound",
+        json={
+            "phone": "+8613900099901",
+            "display_name": "永久删除测试客户",
+            "body": "你好，我想咨询日本 WiFi",
+        },
+    )
+    assert created.status_code == 201
+    conversation = created.json()["conversation"]
+    contact_id = conversation["contact"]["id"]
+    conversation_id = conversation["id"]
+    message_ids = [item["id"] for item in conversation["messages"]]
+
+    deleted = authenticated_client.delete(f"/api/contacts/{contact_id}")
+    assert deleted.status_code == 204
+    assert all(
+        item["id"] != contact_id
+        for item in authenticated_client.get("/api/contacts").json()
+    )
+    assert authenticated_client.get(f"/api/conversations/{conversation_id}").status_code == 404
+
+    with SessionLocal() as db:
+        assert db.get(Contact, contact_id) is None
+        assert db.get(Conversation, conversation_id) is None
+        assert not db.scalars(select(Message).where(Message.id.in_(message_ids))).all()
+        assert not db.scalars(
+            select(ChannelContactIdentity).where(ChannelContactIdentity.contact_id == contact_id)
+        ).all()
+        assert not db.scalars(
+            select(ActionExecution).where(ActionExecution.contact_id == contact_id)
+        ).all()
+        assert not db.scalars(
+            select(KnowledgeLearningEvent).where(
+                KnowledgeLearningEvent.conversation_id == conversation_id
+            )
+        ).all()
+        audit = db.scalar(
+            select(AuditLog).where(
+                AuditLog.action == "contact.deleted",
+                AuditLog.entity_id == str(contact_id),
+            )
+        )
+        assert audit is not None
+        assert audit.details == {"deleted_conversation_count": 1}
+
+    assert authenticated_client.post("/api/auth/logout").status_code == 204
+    with TestClient(app) as another_browser:
+        login = another_browser.post(
+            "/api/auth/login",
+            json={"email": "admin@test.local", "password": "TestPassword123!"},
+        )
+        assert login.status_code == 200
+        assert all(
+            item["id"] != contact_id
+            for item in another_browser.get("/api/contacts").json()
+        )
+
+
+def test_contact_delete_requires_manager_permission(authenticated_client: TestClient):
+    created = authenticated_client.post(
+        "/api/demo/inbound",
+        json={
+            "phone": "+8613900099902",
+            "display_name": "权限删除测试客户",
+            "body": "你好",
+        },
+    )
+    assert created.status_code == 201
+    contact_id = created.json()["conversation"]["contact"]["id"]
+
+    agent = authenticated_client.post(
+        "/api/agents",
+        json={
+            "name": "普通客服",
+            "email": "contact.delete.agent@test.local",
+            "password": "AgentPassword123!",
+            "role": "agent",
+        },
+    )
+    assert agent.status_code == 201
+    assert authenticated_client.post("/api/auth/logout").status_code == 204
+    assert authenticated_client.post(
+        "/api/auth/login",
+        json={
+            "email": "contact.delete.agent@test.local",
+            "password": "AgentPassword123!",
+        },
+    ).status_code == 200
+
+    forbidden = authenticated_client.delete(f"/api/contacts/{contact_id}")
+    assert forbidden.status_code == 403
+    assert any(
+        item["id"] == contact_id
+        for item in authenticated_client.get("/api/contacts").json()
+    )
+
+
+def test_create_login_account_enforces_workspace_seat_limit(
+    authenticated_client: TestClient,
+    monkeypatch,
+):
+    monkeypatch.setattr(settings, "max_agent_seats", 1)
+    response = authenticated_client.post(
+        "/api/agents",
+        json={
+            "name": "超出席位",
+            "email": "seat-limit@test.local",
+            "password": "SeatLimitPassword123!",
+            "role": "agent",
+        },
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "客服席位已满，请先停用其他账号"
 
 
 def test_authentication_and_dashboard(client: TestClient):
@@ -69,8 +256,10 @@ def test_order_tool_and_human_handoff(authenticated_client: TestClient):
         },
     )
     assert order.status_code == 201
-    assert order.json()["agent_route"] == "order"
-    assert "已发货" in order.json()["conversation"]["messages"][-1]["body"]
+    assert order.json()["agent_route"] == "handoff"
+    assert order.json()["conversation"]["ai_enabled"] is False
+    assert "未接入" in order.json()["conversation"]["messages"][-1]["body"]
+    assert "已发货" not in order.json()["conversation"]["messages"][-1]["body"]
 
     complaint = authenticated_client.post(
         "/api/demo/inbound",
@@ -104,6 +293,51 @@ def test_order_tool_and_human_handoff(authenticated_client: TestClient):
     assert len(follow_up_payload["conversation"]["messages"]) == message_count + 1
 
 
+def test_archive_conversation_hides_it_and_new_inbound_reopens_it(
+    authenticated_client: TestClient,
+):
+    created = authenticated_client.post(
+        "/api/demo/inbound",
+        json={
+            "phone": "+8613900010099",
+            "display_name": "归档恢复测试",
+            "body": "你好，我想咨询日本 WiFi",
+        },
+    )
+    assert created.status_code == 201
+    conversation_id = created.json()["conversation"]["id"]
+    assert authenticated_client.get("/api/inbox/stats").json()["all"] == 1
+
+    archived = authenticated_client.delete(f"/api/conversations/{conversation_id}")
+    assert archived.status_code == 204
+    assert authenticated_client.delete(f"/api/conversations/{conversation_id}").status_code == 204
+    conversations = authenticated_client.get("/api/conversations").json()
+    assert all(item["id"] != conversation_id for item in conversations)
+    assert authenticated_client.get("/api/inbox/stats").json()["all"] == 0
+    archived_activity = authenticated_client.get(
+        f"/api/conversations/{conversation_id}/activity"
+    ).json()
+    assert any(item["action"] == "conversation.archived" for item in archived_activity)
+
+    reopened = authenticated_client.post(
+        "/api/demo/inbound",
+        json={
+            "phone": "+8613900010099",
+            "display_name": "归档恢复测试",
+            "body": "我再补充一个问题",
+        },
+    )
+    assert reopened.status_code == 201
+    assert reopened.json()["conversation"]["id"] == conversation_id
+    assert reopened.json()["conversation"]["status"] == "open"
+    conversations = authenticated_client.get("/api/conversations").json()
+    assert any(item["id"] == conversation_id for item in conversations)
+    reopened_activity = authenticated_client.get(
+        f"/api/conversations/{conversation_id}/activity"
+    ).json()
+    assert any(item["action"] == "conversation.reopened" for item in reopened_activity)
+
+
 def test_english_deterministic_routes_reply_in_english(authenticated_client: TestClient):
     cases = (
         (
@@ -121,8 +355,8 @@ def test_english_deterministic_routes_reply_in_english(authenticated_client: Tes
         (
             "+8613900010006",
             "Track order ORD-1001",
-            "order",
-            "Order ORD-1001 is currently shipped.",
+            "handoff",
+            "Order lookup is not connected",
         ),
     )
     for phone, body, route, expected_text in cases:
@@ -158,10 +392,11 @@ def test_vip_policy_question_uses_verified_fixed_answer(
     assert format_ai_customer_message(VIP_PLAN_ANSWER_ZH, language="zh-CN").split(
         "\n————————————", 1
     )[0] in outbound["body"]
-    assert "参考来源\n[1]" in outbound["body"]
-    assert VIP_PLAN_SOURCE in outbound["body"]
+    assert "参考来源" not in outbound["body"]
+    assert outbound["body"].count(VIP_PLAN_SOURCE) == 1
     assert outbound["metadata_json"]["language"] == "zh-CN"
     assert outbound["metadata_json"]["sources"][0]["source"] == VIP_PLAN_SOURCE
+    assert outbound["metadata_json"]["sources"][0]["source_url"] == VIP_PLAN_SOURCE
     assert outbound["metadata_json"]["sources"][0]["deterministic"] is True
 
 
@@ -184,10 +419,11 @@ def test_vip_gift_question_with_greeting_uses_verified_fixed_answer(
     assert format_ai_customer_message(VIP_PLAN_ANSWER_ZH, language="zh-CN").split(
         "\n————————————", 1
     )[0] in outbound["body"]
-    assert "参考来源\n[1]" in outbound["body"]
-    assert VIP_PLAN_SOURCE in outbound["body"]
+    assert "参考来源" not in outbound["body"]
+    assert outbound["body"].count(VIP_PLAN_SOURCE) == 1
     assert outbound["metadata_json"]["language"] == "zh-CN"
     assert outbound["metadata_json"]["sources"][0]["source"] == VIP_PLAN_SOURCE
+    assert outbound["metadata_json"]["sources"][0]["source_url"] == VIP_PLAN_SOURCE
     assert outbound["metadata_json"]["sources"][0]["deterministic"] is True
 
 
@@ -346,6 +582,55 @@ def test_pending_handoff_is_pinned_and_exposed_to_realtime_events(
 
     _, handoff_ids = _inbox_state(1)
     assert handoff_ids == (handoff_id,)
+
+
+def test_customer_tier_filters_include_legacy_priority_values(
+    authenticated_client: TestClient,
+):
+    ordinary = authenticated_client.post(
+        "/api/demo/inbound",
+        json={
+            "phone": "+8613900010202",
+            "display_name": "Legacy ordinary customer",
+            "body": "Hello",
+        },
+    )
+    vip = authenticated_client.post(
+        "/api/demo/inbound",
+        json={
+            "phone": "+8613900010203",
+            "display_name": "Legacy VIP customer",
+            "body": "Hello",
+        },
+    )
+    assert ordinary.status_code == 201
+    assert vip.status_code == 201
+
+    ordinary_id = ordinary.json()["conversation"]["id"]
+    vip_id = vip.json()["conversation"]["id"]
+    assert authenticated_client.patch(
+        f"/api/conversations/{ordinary_id}",
+        json={"priority": "low"},
+    ).status_code == 200
+    assert authenticated_client.patch(
+        f"/api/conversations/{vip_id}",
+        json={"priority": "urgent"},
+    ).status_code == 200
+
+    ordinary_rows = authenticated_client.get(
+        "/api/conversations",
+        params={"priority": "normal"},
+    )
+    vip_rows = authenticated_client.get(
+        "/api/conversations",
+        params={"priority": "high"},
+    )
+    assert ordinary_rows.status_code == 200
+    assert vip_rows.status_code == 200
+    assert ordinary_id in {item["id"] for item in ordinary_rows.json()}
+    assert vip_id not in {item["id"] for item in ordinary_rows.json()}
+    assert vip_id in {item["id"] for item in vip_rows.json()}
+    assert ordinary_id not in {item["id"] for item in vip_rows.json()}
 
 
 def test_conversation_order_changes_only_for_visible_message_activity(
@@ -774,6 +1059,188 @@ def test_unknown_message_fails_closed_and_greeting_stays_automatic(
     assert greeting_payload["conversation"]["ai_enabled"] is True
     assert "协助" in greeting_payload["conversation"]["messages"][-1]["body"]
     assert greeting_payload["conversation"]["messages"][-1]["metadata_json"]["language"] == "zh-CN"
+
+
+def test_staff_reply_requires_review_before_similar_question_is_answered(
+    authenticated_client: TestClient,
+):
+    first = authenticated_client.post(
+        "/api/demo/inbound",
+        json={
+            "phone": "+8613900010191",
+            "display_name": "Learning customer one",
+            "body": "AGENTDESK-INBOUND-TEST",
+        },
+    )
+    assert first.status_code == 201
+    first_payload = first.json()
+    conversation_id = first_payload["conversation"]["id"]
+    assert first_payload["agent_route"] == "handoff"
+
+    topics = authenticated_client.get("/api/knowledge/learning")
+    assert topics.status_code == 200
+    assert len(topics.json()) == 1
+    pending = topics.json()[0]
+    assert pending["status"] == "pending"
+    assert pending["pending_count"] == 1
+    assert pending["canonical_question"] == "AGENTDESK-INBOUND-TEST"
+    assert pending["answer"] == ""
+
+    note = authenticated_client.post(
+        f"/api/conversations/{conversation_id}/messages",
+        json={"body": "Internal investigation only", "internal": True},
+    )
+    assert note.status_code == 200
+    assert authenticated_client.get("/api/knowledge/learning").json()[0]["status"] == "pending"
+
+    confirmed_answer = (
+        "AGENTDESK-INBOUND-TEST is an internal diagnostic marker; "
+        "customers do not need to take any action."
+    )
+    reply = authenticated_client.post(
+        f"/api/conversations/{conversation_id}/messages",
+        json={"body": confirmed_answer, "internal": False},
+    )
+    assert reply.status_code == 200
+
+    candidate = authenticated_client.get("/api/knowledge/learning").json()[0]
+    assert candidate["status"] == "pending_review"
+    assert candidate["pending_count"] == 0
+    assert candidate["answer"] == confirmed_answer
+    assert candidate["knowledge_document_id"] is not None
+
+    from backend.app.database import SessionLocal
+    from backend.app.models import (
+        KnowledgeChunk,
+        KnowledgeDocument,
+        Message,
+        MessageDirection,
+        MessageSender,
+        User,
+        utcnow,
+    )
+    from backend.app.services.knowledge_learning import (
+        capture_unresolved_question,
+        retrieve_learned_documents,
+    )
+    from sqlalchemy import select
+
+    with SessionLocal() as db:
+        document = db.get(KnowledgeDocument, candidate["knowledge_document_id"])
+        assert document is not None
+        assert document.category == "agent_learning"
+        assert document.is_active is False
+        assert confirmed_answer in document.content
+        assert retrieve_learned_documents(db, 1, "agentdesk inbound test?") == []
+        assert db.scalar(
+            select(KnowledgeChunk).where(KnowledgeChunk.document_id == document.id)
+        ) is None
+
+    review = authenticated_client.post(
+        f"/api/knowledge/learning/{candidate['id']}/review",
+        json={"decision": "approved"},
+    )
+    assert review.status_code == 200
+    assert review.json() == {"id": candidate["id"], "status": "approved"}
+
+    approved = authenticated_client.get("/api/knowledge/learning").json()[0]
+    assert approved["status"] == "approved"
+
+    with SessionLocal() as db:
+        document = db.get(KnowledgeDocument, approved["knowledge_document_id"])
+        assert document is not None
+        assert document.is_active is True
+        assert db.scalar(
+            select(KnowledgeChunk).where(KnowledgeChunk.document_id == document.id)
+        ) is not None
+        learned_documents = retrieve_learned_documents(
+            db, 1, "agentdesk inbound test?"
+        )
+        assert len(learned_documents) == 1
+        assert learned_documents[0].metadata["confirmed_answer"] == confirmed_answer
+
+    second = authenticated_client.post(
+        "/api/demo/inbound",
+        json={
+            "phone": "+8613900010192",
+            "display_name": "Learning customer two",
+            "body": "agentdesk inbound test?",
+        },
+    )
+    assert second.status_code == 201
+    second_payload = second.json()
+    assert second_payload["agent_route"] == "knowledge"
+    assert second_payload["conversation"]["ai_enabled"] is True
+    ai_message = second_payload["conversation"]["messages"][-1]
+    assert ai_message["sender_type"] == "ai"
+    assert "customers do not need to take any action" in ai_message["body"]
+    assert ai_message["metadata_json"]["sources"][0]["source_type"] == "agent_learning"
+
+    with SessionLocal() as db:
+        user = db.scalar(select(User).where(User.email == "admin@test.local"))
+        assert user is not None
+        repeated_question = Message(
+            tenant_id=user.tenant_id,
+            conversation_id=conversation_id,
+            direction=MessageDirection.INBOUND.value,
+            sender_type=MessageSender.CUSTOMER.value,
+            content_type="text",
+            body="AGENTDESK INBOUND TEST?",
+            delivery_status="received",
+            metadata_json={},
+            created_at=utcnow(),
+        )
+        db.add(repeated_question)
+        db.flush()
+        repeated_topic = capture_unresolved_question(
+            db,
+            tenant_id=user.tenant_id,
+            conversation_id=conversation_id,
+            customer_message_id=repeated_question.id,
+            ai_message_id=None,
+            language="en",
+            reason="Repeated unresolved wording",
+        )
+        assert repeated_topic is not None
+        assert repeated_topic.id == approved["id"]
+        assert repeated_topic.occurrence_count == 2
+
+    updated_answer = (
+        "AGENTDESK-INBOUND-TEST is an internal diagnostic marker. "
+        "The confirmed standard response is that customers can safely ignore it."
+    )
+    updated_reply = authenticated_client.post(
+        f"/api/conversations/{conversation_id}/messages",
+        json={"body": updated_answer, "internal": False},
+    )
+    assert updated_reply.status_code == 200
+    updated_topic = authenticated_client.get("/api/knowledge/learning").json()[0]
+    assert updated_topic["occurrence_count"] == 2
+    assert updated_topic["pending_count"] == 0
+    assert updated_topic["answer"] == updated_answer
+    assert updated_topic["status"] == "pending_review"
+
+    with SessionLocal() as db:
+        document = db.get(KnowledgeDocument, updated_topic["knowledge_document_id"])
+        assert document is not None
+        assert document.is_active is False
+        assert retrieve_learned_documents(db, 1, "agentdesk inbound test?") == []
+
+
+def test_explicit_human_request_is_not_added_to_learning_queue(
+    authenticated_client: TestClient,
+):
+    response = authenticated_client.post(
+        "/api/demo/inbound",
+        json={
+            "phone": "+8613900010193",
+            "display_name": "Human request",
+            "body": "我要转人工客服",
+        },
+    )
+    assert response.status_code == 201
+    assert response.json()["agent_route"] == "handoff"
+    assert authenticated_client.get("/api/knowledge/learning").json() == []
 
 
 def test_low_similarity_knowledge_is_rejected(authenticated_client: TestClient):

@@ -15,7 +15,7 @@ BRAVE_SEARCH_PATH = "/res/v1/web/search"
 
 def _domain_allowed(hostname: str, allowed_domains: list[str]) -> bool:
     host = hostname.casefold().rstrip(".")
-    return not allowed_domains or any(
+    return bool(allowed_domains) and any(
         host == domain or host.endswith(f".{domain}")
         for domain in allowed_domains
     )
@@ -34,6 +34,8 @@ def search_public_web(
     if not normalized_query:
         return []
     domains = [str(item).casefold().rstrip(".") for item in allowed_domains or [] if str(item).strip()]
+    if not domains:
+        return []
     # This fixed-origin validation also fails closed if local DNS has been
     # poisoned to resolve the search provider to an internal address.
     try:

@@ -435,10 +435,8 @@ def test_non_price_product_intent_uses_catalog_before_relevant_knowledge(
     assert result.handoff is False
     assert "GoPro HERO 13" in result.answer
     assert "HK$40/日" in result.answer
-    assert [source["source_type"] for source in result.sources] == [
-        "structured_product",
-        "knowledge",
-    ]
+    assert [source["source_type"] for source in result.sources] == ["structured_product"]
+    assert all(source.get("document_id") != 99 for source in result.sources)
 
 
 def test_thailand_product_list_is_not_escalated_by_network_tokens(
@@ -511,7 +509,7 @@ def test_model_handoff_guess_is_overridden_for_verified_catalog_query(
         db.commit()
 
         class HandoffGuessModel:
-            def with_structured_output(self, schema):
+            def with_structured_output(self, schema, method=None):
                 assert schema is IntentDecision
                 return RunnableLambda(
                     lambda _input: IntentDecision(
@@ -1229,11 +1227,21 @@ def test_english_query_is_translated_before_chinese_knowledge_retrieval(
         db.commit()
 
         def fake_model(prompt_value):
-            prompt_text = prompt_value.to_string()
+            prompt_text = (
+                prompt_value.to_string()
+                if hasattr(prompt_value, "to_string")
+                else "\n".join(
+                    str(getattr(message, "content", message))
+                    for message in prompt_value
+                )
+            )
             if "Translate the customer's English support question" in prompt_text:
                 return AIMessage(content="eSIM 安装 激活 二维码")
             return AIMessage(
-                content="Scan the QR code from your email, then follow the on-screen steps to add and activate the eSIM."
+                content=(
+                    "Scan the QR code from your email, then follow the on-screen steps "
+                    "to add and activate the eSIM. [E1]"
+                )
             )
 
         monkeypatch.setattr(
@@ -1255,7 +1263,65 @@ def test_english_query_is_translated_before_chinese_knowledge_retrieval(
     assert result.handoff is False
     assert result.language == "en"
     assert result.answer.startswith("Scan the QR code")
+    assert "[E1]" not in result.answer
     assert result.sources[0]["source"] == "test://esim-install"
+
+
+def test_composite_price_pickup_and_usage_keeps_price_and_answers_each_subtopic(
+    authenticated_client: TestClient,
+    monkeypatch,
+):
+    del authenticated_client
+    source_id = create_source()
+    with SessionLocal() as db:
+        source = db.get(ProductPriceSource, source_id)
+        persist_product_catalog(
+            db,
+            source,
+            [sample_product("jp-composite", "日本 5G WiFi 蛋", "40")],
+        )
+        db.commit()
+
+    monkeypatch.setattr(support_agent_workflow, "model", None)
+    monkeypatch.setattr(
+        "backend.app.services.agent.retrieve_knowledge",
+        lambda *_args, **_kwargs: [
+            Document(
+                page_content=(
+                    "香港机场 WiFi 蛋即日取机攻略 > 机场取 WiFi 蛋前要确认什么？\n"
+                    "香港机场 A 柜台可领取 WiFi 蛋。\n"
+                    "设备开机后，在手机 WiFi 列表选择设备名称，并输入机身密码连接。"
+                ),
+                metadata={
+                    "document_id": 992,
+                    "title": "WiFi 蛋取机及使用说明",
+                    "source": "https://help.example.com/wifi-guide",
+                },
+            )
+        ],
+    )
+    with SessionLocal() as db:
+        result = support_agent_workflow.run(
+            db,
+            tenant_id=1,
+            conversation_id=98902,
+            customer_name="Composite request",
+            customer_phone="",
+            message="日本 WiFi 蛋7天多少钱，在哪里取，怎么用？",
+            history=[],
+        )
+
+    assert result.route == "pricing"
+    assert result.handoff is False
+    assert "HK$" in result.answer
+    assert result.answer.index("HK$") < result.answer.index("取机方式")
+    assert "使用方式" in result.answer
+    assert "取机攻略" not in result.answer
+    assert "现有资料未能确认" not in result.answer
+    assert {source["source_type"] for source in result.sources} == {
+        "structured_product",
+        "knowledge",
+    }
 
 
 def test_price_change_creates_history_without_duplicate_unchanged_snapshot(authenticated_client: TestClient):
@@ -1323,8 +1389,173 @@ def test_catalog_query_filters_and_segments_full_catalog(authenticated_client: T
         complete = query_product_price_catalog(db, 1, "请发全部价格")
         assert complete["full_catalog"] is True
         assert complete["count"] == 23
-        assert len(complete["segments"]) == 2
-        assert "（1/2）" in complete["segments"][0]
+        assert len(complete["segments"]) == 1
+        assert complete["returned_count"] == 10
+        assert complete["has_more"] is True
+        assert complete["next_offset"] == 10
+        assert "（1/3）" in complete["segments"][0]
+        assert "下一页" in complete["segments"][0]
+
+        second_page = query_product_price_catalog(
+            db,
+            1,
+            "请发全部价格",
+            offset=complete["next_offset"],
+        )
+        assert second_page["returned_count"] == 10
+        assert second_page["offset"] == 10
+        assert "（2/3）" in second_page["segments"][0]
+
+
+def test_ordinary_price_results_are_limited_to_three_verified_options(
+    authenticated_client: TestClient,
+):
+    del authenticated_client
+    source_id = create_source()
+    products = [
+        sample_product(
+            f"jp-esim-short-{index}",
+            f"日本 eSIM {index}",
+            str(30 + index),
+            category="esim",
+            product_type="esim",
+            network="4G/5G",
+        )
+        for index in range(6)
+    ]
+    with SessionLocal() as db:
+        source = db.get(ProductPriceSource, source_id)
+        persist_product_catalog(db, source, products)
+        db.commit()
+        result = query_product_price_catalog(db, 1, "日本 eSIM 价格")
+
+    assert result["found"] is True
+    assert result["returned_count"] == 3
+    assert len(result["items"]) == 3
+    assert len(result["segments"]) == 1
+    assert all(item["url"].startswith("https://") for item in result["items"])
+
+
+def test_price_dialogue_carries_filters_preferences_and_selected_link(
+    authenticated_client: TestClient,
+    monkeypatch,
+):
+    del authenticated_client
+    source_id = create_source()
+    product = sample_product("jp-wifi-dialogue", "日本 5G WiFi 蛋", "38", offers=3)
+    product.offers[0].data_label = "1GB"
+    product.offers[1].data_label = "10GB"
+    product.offers[2].data_label = "无限流量"
+    for index, offer in enumerate(product.offers, start=1):
+        offer.metadata = {"order_url": f"https://checkout.example.com/jp-wifi-{index}"}
+    with SessionLocal() as db:
+        source = db.get(ProductPriceSource, source_id)
+        esim = sample_product(
+            "jp-esim-dialogue",
+            "日本 eSIM",
+            "18",
+            category="esim",
+            product_type="esim",
+            network="4G/5G",
+            offers=3,
+        )
+        persist_product_catalog(db, source, [product, esim])
+        db.commit()
+        monkeypatch.setattr(support_agent_workflow, "model", None)
+
+        vague = support_agent_workflow.run(
+            db,
+            tenant_id=1,
+            conversation_id=98801,
+            customer_name="Dialogue test",
+            customer_phone="",
+            message="WiFi蛋有什么价格",
+            history=[],
+        )
+        assert vague.awaiting_input == "pricing_filter"
+        assert "哪个国家" in vague.answer
+
+        stalled = support_agent_workflow.run(
+            db,
+            tenant_id=1,
+            conversation_id=98802,
+            customer_name="Dialogue test",
+            customer_phone="",
+            message="不知道",
+            history=[],
+            continuation_intent="pricing",
+            context_query=vague.context_query,
+            previous_dialogue_state=vague.dialogue_state,
+        )
+        assert stalled.handoff is True
+        assert stalled.reason == "missing_customer_input_no_progress", (
+            stalled.reason,
+            stalled.answer,
+            stalled.dialogue_state,
+        )
+        assert "已转人工待处理" in stalled.answer
+        assert "请稍后" not in stalled.answer
+
+        japan = support_agent_workflow.run(
+            db,
+            tenant_id=1,
+            conversation_id=98801,
+            customer_name="Dialogue test",
+            customer_phone="",
+            message="日本，10天",
+            history=[
+                "customer: WiFi蛋有什么价格",
+                f"assistant: {vague.answer}",
+            ],
+            continuation_intent="pricing",
+            context_query=vague.context_query,
+            previous_dialogue_state=vague.dialogue_state,
+        )
+        assert japan.awaiting_input is None
+        assert japan.rental_period["days"] == 10
+        assert "eSIM" not in japan.answer
+        assert "WiFi" in japan.context_query
+        assert len(japan.dialogue_state["context"]["entities"]["last_price_options"]) == 3
+        assert all(
+            option["product_type"] == "wifi_rental"
+            for option in japan.dialogue_state["context"]["entities"]["last_price_options"]
+        )
+
+        high_usage = support_agent_workflow.run(
+            db,
+            tenant_id=1,
+            conversation_id=98801,
+            customer_name="Dialogue test",
+            customer_phone="",
+            message="高用量",
+            history=[],
+            continuation_intent="pricing",
+            context_query=japan.context_query,
+            previous_rental_period=parse_rental_period("10天"),
+            previous_dialogue_state=japan.dialogue_state,
+        )
+        options = high_usage.dialogue_state["context"]["entities"]["last_price_options"]
+        assert options[0]["url"] == "https://checkout.example.com/jp-wifi-3"
+
+        selected = support_agent_workflow.run(
+            db,
+            tenant_id=1,
+            conversation_id=98801,
+            customer_name="Dialogue test",
+            customer_phone="",
+            message="第二个，给链接",
+            history=[],
+            continuation_intent="pricing",
+            context_query=high_usage.context_query,
+            previous_rental_period=parse_rental_period("10天"),
+            previous_dialogue_state=high_usage.dialogue_state,
+        )
+
+    assert selected.route == "pricing"
+    assert selected.handoff is False
+    assert selected.answer.count("https://") == 1
+    assert options[1]["url"] in selected.answer
+    assert selected.sources[0]["item_urls"] == [options[1]["url"]]
 
 
 def test_langgraph_routes_price_request_to_read_only_catalog(authenticated_client: TestClient):
@@ -1352,7 +1583,10 @@ def test_langgraph_routes_price_request_to_read_only_catalog(authenticated_clien
     assert "購買連結：https://prices.example.com/jp-5g" in result.answer
 
 
-def test_price_reply_prefers_offer_checkout_url(authenticated_client: TestClient):
+def test_price_reply_prefers_offer_checkout_url(
+    authenticated_client: TestClient,
+    monkeypatch,
+):
     del authenticated_client
     source_id = create_source()
     product = sample_product(
@@ -1378,6 +1612,79 @@ def test_price_reply_prefers_offer_checkout_url(authenticated_client: TestClient
     assert "购买链接：https://checkout.example.com/esim?plan=kr-3-5" in result["segments"][0]
     assert "购买链接：https://prices.example.com/kr-esim" not in result["segments"][0]
 
+    monkeypatch.setattr(support_agent_workflow, "model", None)
+    with SessionLocal() as db:
+        link_only = support_agent_workflow.run(
+            db,
+            tenant_id=1,
+            conversation_id=98766,
+            customer_name="Link only",
+            customer_phone="",
+            message="只给我韩国 eSIM 的购买链接，不需要推荐",
+            history=[],
+        )
+    assert link_only.route == "pricing"
+    assert link_only.handoff is False
+    assert link_only.answer.count("https://") == 1
+    assert "https://checkout.example.com/esim?plan=kr-3-5" in link_only.answer
+    assert "HK$" not in link_only.answer
+    assert "下一页" not in link_only.answer
+
+
+def test_rental_quote_collects_keywords_before_catalog_lookup(
+    authenticated_client: TestClient,
+):
+    del authenticated_client
+    source_id = create_source()
+    with SessionLocal() as db:
+        source = db.get(ProductPriceSource, source_id)
+        persist_product_catalog(
+            db,
+            source,
+            [sample_product("kr-5g", "5G 韩国", "48", destination="韩国")],
+        )
+        db.commit()
+
+        first = receive_inbound(
+            db,
+            tenant_id=1,
+            wa_id="85260000089",
+            phone="+85260000089",
+            display_name="关键词收集测试",
+            body="\u6211\u60f3\u79df WiFi\u86cb",
+        )
+        assert first.agent_result is not None
+        assert first.agent_result.awaiting_input == "pricing_filter"
+        assert "\u76ee\u7684\u5730" in first.agent_result.answer
+        assert "\u5929\u6570" in first.agent_result.answer
+
+        second = receive_inbound(
+            db,
+            tenant_id=1,
+            wa_id="85260000089",
+            phone="+85260000089",
+            display_name="关键词收集测试",
+            body="\u97e9\u56fd",
+        )
+        assert second.agent_result is not None
+        assert second.agent_result.route == "pricing"
+        assert second.agent_result.awaiting_input == "pricing_filter"
+        assert "\u79df\u7528\u5929\u6570" in second.agent_result.answer
+        assert "HK$48" not in second.agent_result.answer
+
+        third = receive_inbound(
+            db,
+            tenant_id=1,
+            wa_id="85260000089",
+            phone="+85260000089",
+            display_name="关键词收集测试",
+            body="3\u5929",
+        )
+        assert third.agent_result is not None
+        assert third.agent_result.awaiting_input is None
+        assert "5G 韩国" in third.agent_result.answer
+        assert "HK$144" in third.agent_result.answer
+        assert third.agent_result.model_diagnostics.get("call_count") == 0
 
 def test_price_clarification_followup_reuses_previous_question(
     authenticated_client: TestClient,
@@ -1793,10 +2100,13 @@ def test_segmented_price_reply_sends_and_stores_each_whatsapp_part(
         db.refresh(conversation)
         result = AgentResult(
             route="pricing",
-            answer="这个价格\n\n请稍后",
+            answer="这个价格\n\n请稍后\n\n参考来源\n[1] 测试价格站\nhttps://example.com",
             handoff=False,
             sources=[{"source_id": 1, "title": "测试价格站", "source": "https://example.com"}],
-            reply_parts=["这个价格", "请稍后"],
+            reply_parts=[
+                "这个价格",
+                "请稍后\n\n参考来源\n[1] 测试价格站\nhttps://example.com",
+            ],
         )
         _store_agent_result(
             db,
@@ -1815,10 +2125,7 @@ def test_segmented_price_reply_sends_and_stores_each_whatsapp_part(
         ).all()
     assert sent == [
         format_ai_customer_message("這個價格", language="zh-TW"),
-        format_ai_customer_message(
-            "請稍後\n\n參考來源\n[1] 測試價格站\nhttps://example.com",
-            language="zh-TW",
-        ),
+        format_ai_customer_message("請稍後", language="zh-TW"),
     ]
     assert [message.body for message in messages] == sent
     assert [message.metadata_json["part_index"] for message in messages] == [1, 2]

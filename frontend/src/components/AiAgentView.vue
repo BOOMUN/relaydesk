@@ -17,6 +17,7 @@ import {
 } from '@lucide/vue'
 import { api } from '../api'
 import { useLocale } from '../i18n'
+import AgentPreview from './AgentPreview.vue'
 import type { Agent, AgentProfile, AgentProfileVersion, Bootstrap, LeadQualificationQuestion, Team } from '../types'
 
 const props = defineProps<{ session: Bootstrap }>()
@@ -254,6 +255,7 @@ onMounted(load)
     <p v-if="notice" class="form-success">{{ notice }}</p>
 
     <template v-if="form">
+      <AgentPreview v-if="canEdit" :version-id="active?.id || null" :version-number="active?.version_number || null" />
       <section class="panel ai-agent-generate-panel">
         <div class="settings-heading"><Sparkles :size="20" /><div><h3>{{ locale === 'zh-TW' ? '由網站生成雙草稿' : '从网站生成双草稿' }}</h3><span>{{ locale === 'zh-TW' ? '同時建立知識庫頁面與代理指令草稿，審核前不會發布' : '同时建立知识库页面与代理指令草稿，审核前不会发布' }}</span></div></div>
         <div class="generate-row"><label><span>Website URL</span><input v-model="website" type="url" placeholder="https://example.com" /></label><button class="secondary-button" type="button" :disabled="generating || !canEdit" @click="generate"><Globe2 :size="16" />{{ generating ? (locale === 'zh-TW' ? '分析中' : '分析中') : (locale === 'zh-TW' ? '生成草稿' : '生成草稿') }}</button></div>

@@ -1,4 +1,7 @@
 import { createApp } from 'vue'
+import 'altcha'
+import 'altcha/i18n/zh-cn'
+import 'altcha/i18n/zh-tw'
 import App from './App.vue'
 import { unlockHandoffAudio } from './handoff-audio'
 import './styles.css'

@@ -1,18 +1,52 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import or_, select
+import time
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi.responses import RedirectResponse
+from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..actions import ActionContext, ActionExecutionError, propose_action
+from ..channels import ChannelProviderError, provider_for_account
 from ..contact_attributes import public_contact_attributes
 from ..database import get_db
-from ..dependencies import get_current_user
-from ..models import ActionStatus, Contact, User
+from ..dependencies import get_current_user, require_roles
+from ..models import (
+    ActionStatus,
+    AuditLog,
+    ChannelAccount,
+    ChannelContactIdentity,
+    Contact,
+    Conversation,
+    User,
+    UserRole,
+)
 from ..schemas import ContactSummary, ContactUpdate
 
 
 router = APIRouter(prefix="/api/contacts", tags=["contacts"])
+
+_AVATAR_URL_KEY = "_agentdesk_whatsapp_avatar_url"
+_AVATAR_CHECKED_AT_KEY = "_agentdesk_whatsapp_avatar_checked_at"
+_AVATAR_CACHE_SECONDS = 15 * 60
+
+
+def _avatar_redirect(url: str) -> RedirectResponse:
+    return RedirectResponse(
+        url=url,
+        status_code=status.HTTP_307_TEMPORARY_REDIRECT,
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
+def _cached_avatar_url(metadata: dict) -> str | None:
+    candidate = str(metadata.get(_AVATAR_URL_KEY) or "").strip()
+    return candidate if candidate.startswith("https://") else None
 
 
 def _run_contact_action(db: Session, user: User, name: str, arguments: dict) -> None:
@@ -52,6 +86,60 @@ def list_contacts(
             or_(Contact.display_name.ilike(pattern), Contact.phone.ilike(pattern), Contact.wa_id.ilike(pattern))
         )
     return db.scalars(statement).all()
+
+
+@router.get("/{contact_id}/avatar", include_in_schema=False)
+def contact_avatar(
+    contact_id: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    contact = db.get(Contact, contact_id)
+    if contact is None or contact.tenant_id != user.tenant_id:
+        raise HTTPException(status_code=404, detail="聯絡人不存在")
+
+    row = db.execute(
+        select(ChannelContactIdentity, ChannelAccount)
+        .join(ChannelAccount, ChannelContactIdentity.channel_account_id == ChannelAccount.id)
+        .where(
+            ChannelContactIdentity.tenant_id == user.tenant_id,
+            ChannelContactIdentity.contact_id == contact.id,
+            ChannelAccount.is_active.is_(True),
+        )
+        .order_by(ChannelContactIdentity.updated_at.desc())
+        .limit(1)
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="WhatsApp 頭像不可用")
+
+    identity, account = row
+    metadata = dict(identity.provider_metadata or {})
+    cached_url = _cached_avatar_url(metadata)
+    try:
+        checked_at = float(metadata.get(_AVATAR_CHECKED_AT_KEY) or 0)
+    except (TypeError, ValueError):
+        checked_at = 0
+    if checked_at and time.time() - checked_at < _AVATAR_CACHE_SECONDS:
+        if cached_url:
+            return _avatar_redirect(cached_url)
+        raise HTTPException(status_code=404, detail="WhatsApp 頭像不可用")
+
+    try:
+        avatar_url = provider_for_account(account).profile_picture_url(
+            identity.address or identity.external_user_id
+        )
+    except ChannelProviderError:
+        if cached_url:
+            return _avatar_redirect(cached_url)
+        raise HTTPException(status_code=404, detail="WhatsApp 頭像不可用") from None
+
+    metadata[_AVATAR_URL_KEY] = avatar_url
+    metadata[_AVATAR_CHECKED_AT_KEY] = time.time()
+    identity.provider_metadata = metadata
+    db.commit()
+    if not avatar_url:
+        raise HTTPException(status_code=404, detail="WhatsApp 頭像不可用")
+    return _avatar_redirect(avatar_url)
 
 
 @router.patch("/{contact_id}", response_model=ContactSummary)
@@ -125,3 +213,44 @@ def update_contact(
             )
     db.refresh(contact)
     return contact
+
+
+@router.delete("/{contact_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_contact(
+    contact_id: int,
+    user: User = Depends(require_roles(UserRole.ADMIN, UserRole.MANAGER)),
+    db: Session = Depends(get_db),
+):
+    contact = db.get(Contact, contact_id)
+    if contact is None or contact.tenant_id != user.tenant_id:
+        raise HTTPException(status_code=404, detail="联系人不存在")
+
+    conversation_count = int(
+        db.scalar(
+            select(func.count(Conversation.id)).where(
+                Conversation.tenant_id == user.tenant_id,
+                Conversation.contact_id == contact.id,
+            )
+        )
+        or 0
+    )
+    db.delete(contact)
+    db.add(
+        AuditLog(
+            tenant_id=user.tenant_id,
+            user_id=user.id,
+            action="contact.deleted",
+            entity_type="contact",
+            entity_id=str(contact_id),
+            details={"deleted_conversation_count": conversation_count},
+        )
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="联系人仍有关联资料，暂时无法删除",
+        ) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

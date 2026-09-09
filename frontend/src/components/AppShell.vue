@@ -8,6 +8,7 @@ import {
   Inbox,
   LayoutDashboard,
   LogOut,
+  MessagesSquare,
   Settings,
   Users,
 } from '@lucide/vue'
@@ -20,6 +21,7 @@ import KnowledgeView from './KnowledgeView.vue'
 import ProductPricesView from './ProductPricesView.vue'
 import AnalyticsView from './AnalyticsView.vue'
 import AiAgentView from './AiAgentView.vue'
+import AgentChatView from './AgentChatView.vue'
 import SettingsView from './SettingsView.vue'
 
 const props = defineProps<{ session: Bootstrap }>()
@@ -35,6 +37,7 @@ const items = computed(() => [
   { id: 'product-prices', label: t('productPrices'), icon: CircleDollarSign },
   { id: 'analytics', label: t('analytics'), icon: BarChart3 },
   { id: 'ai-agent', label: t('aiAgent'), icon: Bot },
+  { id: 'ai-chat', label: t('aiChat'), icon: MessagesSquare },
   { id: 'settings', label: t('settings'), icon: Settings },
 ])
 
@@ -45,12 +48,10 @@ const currentTitle = computed(() => items.value.find((item) => item.id === activ
   <div class="app-shell">
     <aside class="sidebar">
       <div class="sidebar-brand">
-        <span class="brand-symbol">A</span>
-        <div>
-          <strong>{{ session.app_name }}</strong>
-          <span>Customer Operations</span>
-        </div>
+        <span class="brand-symbol" aria-hidden="true">{{ session.app_name.slice(0, 1) }}</span>
+        <strong>{{ session.app_name }}</strong>
       </div>
+      <p class="sidebar-section-label">Customer Operations</p>
       <nav class="sidebar-nav" aria-label="主導覽">
         <button
           v-for="item in items"
@@ -61,7 +62,7 @@ const currentTitle = computed(() => items.value.find((item) => item.id === activ
           :title="item.label"
           @click="active = item.id"
         >
-          <component :is="item.icon" :size="19" />
+          <component :is="item.icon" :size="18" :stroke-width="1.8" />
           <span>{{ item.label }}</span>
         </button>
       </nav>
@@ -72,12 +73,12 @@ const currentTitle = computed(() => items.value.find((item) => item.id === activ
           <span>{{ session.user.role }}</span>
         </div>
         <button class="icon-button dark" title="登出" @click="emit('logout')">
-          <LogOut :size="18" />
+          <LogOut :size="17" :stroke-width="1.8" />
         </button>
       </div>
     </aside>
 
-    <section class="workspace">
+    <section class="workspace" :class="{ 'inbox-active': active === 'inbox' }">
       <header class="workspace-header">
         <div>
           <p class="workspace-kicker">RelayDesk Workspace</p>
@@ -88,19 +89,20 @@ const currentTitle = computed(() => items.value.find((item) => item.id === activ
             <span class="status-dot" />WhatsApp {{ session.integration.whatsapp ? (locale === 'zh-TW' ? '已設定' : '已配置') : (locale === 'zh-TW' ? '示範模式' : '演示模式') }}
           </span>
           <span :class="['status-dot-label', session.integration.openai ? 'online' : 'demo']">
-            <Bot :size="15" />GPT {{ session.integration.openai ? t('connected') : (locale === 'zh-TW' ? '本機模式' : '本地模式') }}
+            <Bot :size="15" />GPT {{ session.integration.openai ? (locale === 'zh-TW' ? '已設定' : '已配置') : (locale === 'zh-TW' ? '本機模式' : '本地模式') }}
           </span>
         </div>
       </header>
 
-      <div class="workspace-content" :class="{ 'inbox-workspace': active === 'inbox' }">
+      <div class="workspace-content" :class="{ 'inbox-workspace': active === 'inbox', 'chat-workspace': active === 'ai-chat' }">
         <DashboardView v-if="active === 'dashboard'" @open-inbox="active = 'inbox'" />
         <InboxView v-else-if="active === 'inbox'" :session="props.session" />
-        <ContactsView v-else-if="active === 'contacts'" />
+        <ContactsView v-else-if="active === 'contacts'" :session="props.session" />
         <KnowledgeView v-else-if="active === 'knowledge'" />
         <ProductPricesView v-else-if="active === 'product-prices'" />
         <AnalyticsView v-else-if="active === 'analytics'" />
         <AiAgentView v-else-if="active === 'ai-agent'" :session="props.session" />
+        <AgentChatView v-else-if="active === 'ai-chat'" />
         <SettingsView v-else :session="props.session" />
       </div>
     </section>

@@ -15,6 +15,12 @@ from ..models import (
 from .delivery import record_delivery_attempt
 
 
+class OutboundDeliveryNeedsReview(RuntimeError):
+    def __init__(self, error_code: str) -> None:
+        self.error_code = error_code or "outbound_delivery_failed"
+        super().__init__("Outbound delivery requires staff review")
+
+
 def _record_failed_outbound(
     db: Session,
     conversation: Conversation,
@@ -32,11 +38,16 @@ def _record_failed_outbound(
         conversation.channel_account_id,
     )
     now = utcnow()
+    error_code = action_execution.error_code or "action_failed"
+    delivery_unknown = error_code == "delivery_outcome_unknown"
     failure_metadata = {
         **metadata,
         "action_execution_id": action_execution.id,
-        "action_error_code": action_execution.error_code,
+        "action_error_code": error_code,
         "action_failure_reason": action_execution.failure_reason,
+        "delivery_review_required": True,
+        "delivery_outcome": "unknown" if delivery_unknown else "failed",
+        "manual_retry_allowed": not delivery_unknown,
     }
     if existing_message is None:
         message = Message(
@@ -76,7 +87,7 @@ def _record_failed_outbound(
         provider=provider.provider_name,
         external_id=None,
         delivery_status="failed",
-        error_code=action_execution.error_code or "action_failed",
+        error_code=error_code,
     )
     return message
 
@@ -126,4 +137,4 @@ def send_text_action(
     )
 
 
-__all__ = ["send_text_action"]
+__all__ = ["OutboundDeliveryNeedsReview", "send_text_action"]

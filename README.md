@@ -1,6 +1,6 @@
-# RelayDesk
+# AgentDesk
 
-RelayDesk 是一个面向公司自用、为未来多租户 SaaS 预留边界的 WhatsApp 客服平台框架。第一版提供共享收件箱、联系人、知识库、客服分析、人工接管、WhatsApp Web/Meta 通道，以及 LangChain + LangGraph 客服流程。
+AgentDesk 是一个面向公司自用、为未来多租户 SaaS 预留边界的 WhatsApp 客服平台框架。第一版提供共享收件箱、联系人、知识库、客服分析、人工接管、WhatsApp Web/Meta 通道，以及 LangChain + LangGraph 客服流程。
 
 ## 当前闭环
 
@@ -29,7 +29,7 @@ RelayDesk 是一个面向公司自用、为未来多租户 SaaS 预留边界的 
 - 30 分钟持久会话上下文：客户每次发言都会续期，同一会话内持续关联目的地、人数、天数和前文；转人工立即结束 AI 上下文
 - 客户静默 30 分钟后先发送「AI 智能結束當前對話」，Provider 接受发送后自动归入“已解决”；失败会保留会话并延迟重试
 - Vue 共享收件箱，支持桌面与移动屏幕
-- RelayDesk 自有客服队列：我的、未分配、未读、等待中、状态与高级筛选
+- AgentDesk 自有客服队列：我的、未分配、未读、等待中、状态与高级筛选
 - 团队/客服转派、人工接手、内部备注、快捷回复、活动时间线
 - 联系人标签、自定义字段；客服界面支持简体/繁体显示
 - AI 按客户当前消息自动识别简体、繁体或英文并使用同一语言回复；不依赖联系人手动语言选择
@@ -42,7 +42,7 @@ LangGraph 只输出结构化的 Action 请求，不持有 WhatsApp、数据库�
 
 通道统一实现 `ChannelProvider`。Meta WhatsApp Cloud API 是正式生产通道，Evolution/WhatsApp Web 用于兼容或测试，`demo` 仅供本地回归；切换通道不修改 AI Graph。Provider 统一负责入站解析、Webhook 验签、发送状态、失败原因和 WhatsApp Message ID，入站事件在持久化时使用唯一键去重。
 
-联系人、标签、自定义字段、团队、客服、分配关系、会话、消息、内部备注、AI/人工接管状态、Agent/知识库版本及 Action 审计均由 RelayDesk 独立管理。项目没有 WATI Adapter，也不依赖 WATI 运行。
+联系人、标签、自定义字段、团队、客服、分配关系、会话、消息、内部备注、AI/人工接管状态、Agent/知识库版本及 Action 审计均由 AgentDesk 独立管理。项目没有 WATI Adapter，也不依赖 WATI 运行。
 
 ## 业务自动化与外部能力
 
@@ -68,11 +68,11 @@ Python 依赖已经安装在项目 `.venv`，前端生产文件位于 `frontend/
 
 浏览器访问 `http://127.0.0.1:8000`。局域网设备使用运行机器的 IPv4 地址和端口 `8000`。
 
-首次启动前，请在 `.env` 中设置管理员账号：
+默认本地账号：
 
 ```text
-AGENTDESK_ADMIN_EMAIL=your-admin@example.com
-AGENTDESK_ADMIN_PASSWORD=replace-with-a-strong-password
+admin@local.test
+ChangeMe123!
 ```
 
 首次用于真实环境前必须修改账号密码，并设置 `AGENTDESK_SEED_DEMO_DATA=false`。
@@ -85,7 +85,7 @@ AGENTDESK_ADMIN_PASSWORD=replace-with-a-strong-password
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-evolution.ps1
 ```
 
-脚本会在 `infra/evolution/.env` 生成本机专用的 API Key、Webhook Secret 和数据库密码，然后启动 Evolution API、PostgreSQL 与 Redis。重启 RelayDesk 后，在“设置 -> WhatsApp Web”点击“获取二维码”，再用手机 WhatsApp 的“关联设备”扫描。
+脚本会在 `infra/evolution/.env` 生成本机专用的 API Key、Webhook Secret 和数据库密码，然后启动 Evolution API、PostgreSQL 与 Redis。重启 AgentDesk 后，在“设置 -> WhatsApp Web”点击“获取二维码”，再用手机 WhatsApp 的“关联设备”扫描。
 
 Evolution 容器查看与停止：
 
@@ -151,9 +151,9 @@ cd ..
 - `AGENTDESK_META_BUSINESS_ACCOUNT_ID`
 - `AGENTDESK_META_GRAPH_VERSION`
 
-`OPENAI_API_KEY` 与 `OPENAI_MODEL` 存在时启用外部聊天模型。生产切换到 PostgreSQL 前，先启动 `compose.pgvector.yml` 中的独立数据库，再执行 `scripts/migrate_pgvector.py`；该脚本会安装 `vector` 扩展、创建固定 `vector(384)` 列、复制结构化产品/报价表，并用同一多语种模型重建全部知识块，完成校验后才可切换 `AGENTDESK_DATABASE_URL`。不要把 RelayDesk 指向 Evolution API 自带的 PostgreSQL。`RAG_MIN_SIMILARITY` 是检索相似度下限，低于该值不会拿文档强行回答，而是转人工；正式知识库上线前应使用评测集重新校准。Sub2API 使用自定义 `OPENAI_BASE_URL`，例如以 `/v1` 结尾的兼容地址。公网业务必须使用 HTTPS，不能用明文 HTTP 传输 API Key 和客户消息。
+`OPENAI_API_KEY` 与 `OPENAI_MODEL` 存在时启用外部聊天模型。生产切换到 PostgreSQL 前，先启动 `compose.pgvector.yml` 中的独立数据库，再执行 `scripts/migrate_pgvector.py`；该脚本会安装 `vector` 扩展、创建固定 `vector(384)` 列、复制结构化产品/报价表，并用同一多语种模型重建全部知识块，完成校验后才可切换 `AGENTDESK_DATABASE_URL`。不要把 AgentDesk 指向 Evolution API 自带的 PostgreSQL。`RAG_MIN_SIMILARITY` 是检索相似度下限，低于该值不会拿文档强行回答，而是转人工；正式知识库上线前应使用评测集重新校准。Sub2API 使用自定义 `OPENAI_BASE_URL`，例如以 `/v1` 结尾的兼容地址。公网业务必须使用 HTTPS，不能用明文 HTTP 传输 API Key 和客户消息。
 
-RelayDesk 启动时会检查 PostgreSQL 的列类型、模型集合和向量维度；发现旧 `local-hash-v1` 或错误维度会拒绝提供服务，避免迁移未完成时混用索引。只读检查可运行 `scripts/check_knowledge_index.py <database-url>`。
+AgentDesk 启动时会检查 PostgreSQL 的列类型、模型集合和向量维度；发现旧 `local-hash-v1` 或错误维度会拒绝提供服务，避免迁移未完成时混用索引。只读检查可运行 `scripts/check_knowledge_index.py <database-url>`。
 
 ### 向量迁移与对比
 

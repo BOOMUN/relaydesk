@@ -21,7 +21,7 @@ from ..models import (
     KnowledgeWebPage,
     utcnow,
 )
-from .embeddings import embed_documents
+from .embeddings import embed_documents, embedding_fingerprint
 from ..vector_types import validate_vector
 from .product_knowledge import catalog_product_knowledge_pages
 from .web_crawler import CrawledPage, WebsiteCrawler
@@ -413,11 +413,10 @@ def rebuild_documents_chunks(
                         else document.updated_at,
                     ),
                     token_count=draft.token_count,
-                    metadata_json=(
-                        dict(document.web_page.metadata_json or {})
-                        if document.web_page is not None
-                        else {}
-                    ),
+                    metadata_json={
+                        **(dict(document.web_page.metadata_json or {}) if document.web_page is not None else {}),
+                        "embedding_fingerprint": embedding_fingerprint(batch_model_name),
+                    },
                     embedding=validate_vector(vector),
                     embedding_model=batch_model_name,
                 )
@@ -762,6 +761,7 @@ def run_crawl_job(
         source.completed_at = None
         source.error_message = None
         source.discovered_pages = 0
+        source.processed_pages = 0
         source.imported_pages = 0
         source.failed_pages = 0
         sync_run.status = "running"
@@ -782,6 +782,15 @@ def run_crawl_job(
                 max_pages=source.max_pages,
                 max_depth=source.max_depth,
             )
+
+            def persist_crawl_progress(active_crawler: WebsiteCrawler) -> None:
+                source.processed_pages = active_crawler.attempted_count
+                source.discovered_pages = active_crawler.discovered_count
+                source.failed_pages = active_crawler.failed_count
+                source.updated_at = utcnow()
+                db.commit()
+
+            crawler.on_progress = persist_crawl_progress
             for page in crawler.crawl():
                 # Nuxt product routes have no useful server-rendered body. If
                 # the generic crawler ever starts extracting one, keep using
@@ -795,6 +804,16 @@ def run_crawl_job(
                 seen_urls.add(page.url)
                 change_counts[result.change] += 1
                 source.imported_pages += 1
+                source.processed_pages = max(
+                    source.processed_pages,
+                    int(
+                        getattr(
+                            crawler,
+                            "attempted_count",
+                            getattr(crawler, "processed_count", crawler.discovered_count),
+                        )
+                    ),
+                )
                 source.discovered_pages = crawler.discovered_count
                 source.failed_pages = crawler.failed_count
                 source.updated_at = utcnow()
@@ -806,6 +825,16 @@ def run_crawl_job(
                 source.imported_pages += 1
                 source.updated_at = utcnow()
                 db.commit()
+            source.processed_pages = max(
+                source.processed_pages,
+                int(
+                    getattr(
+                        crawler,
+                        "attempted_count",
+                        getattr(crawler, "processed_count", crawler.discovered_count),
+                    )
+                ),
+            )
             source.discovered_pages = max(crawler.discovered_count, len(seen_urls))
             source.failed_pages = crawler.failed_count
             missing_pages = reconcile_missing_pages(

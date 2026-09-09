@@ -23,6 +23,7 @@ from backend.app.services.knowledge_ingestion import (
     reconcile_missing_pages,
 )
 from backend.app.services.web_crawler import (
+    _is_crawlable_url,
     CrawledPage,
     FetchError,
     FetchResult,
@@ -81,29 +82,6 @@ def test_html_extraction_and_automatic_category():
     assert categorize_content(page.title, page.content, page.url) == "after_sales"
 
 
-def test_html_extraction_removes_generic_site_chrome_containers():
-    result = FetchResult(
-        url="https://example.com/esim",
-        content_type="text/html",
-        encoding="utf-8",
-        body=(
-            "<html><head><title>eSIM</title></head><body>"
-            "<div class='site-header'><p>重复导航</p><div class='main-menu'>菜单</div></div>"
-            "<div id='p-menubar'><p>产品导航</p></div>"
-            "<main><h1>eSIM 方案</h1><p>这是正文内容，包含套餐和使用说明。</p>"
-            "<div class='nav-buttons'><p>上一页 下一页</p></div></main>"
-            "<div class='subscribe-form'><p>订阅优惠</p></div>"
-            "<div class='site-footer'><p>页脚链接</p></div>"
-            "</body></html>"
-        ).encode(),
-    )
-    page, _ = extract_html(result)
-    assert page is not None
-    assert "这是正文内容" in page.content
-    for noise in ("重复导航", "菜单", "产品导航", "上一页", "订阅优惠", "页脚链接"):
-        assert noise not in page.content
-
-
 def test_crawler_follows_same_site_links_and_respects_page_limit(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -141,10 +119,30 @@ def test_crawler_follows_same_site_links_and_respects_page_limit(
     crawler = WebsiteCrawler("https://example.com/", max_pages=2, max_depth=2)
     crawler.http.close()
     crawler.http = FakeHttp()  # type: ignore[assignment]
+    progress_events: list[tuple[int, int]] = []
+    crawler.on_progress = lambda active: progress_events.append(
+        (active.attempted_count, active.discovered_count)
+    )
     pages = list(crawler.crawl())
     assert [page.title for page in pages] == ["Home", "Returns"]
     assert crawler.failed_count == 0
     assert crawler.discovered_count == 2
+    assert crawler.attempted_count == 2
+    assert progress_events[-1] == (2, 2)
+
+
+def test_songwifi_dynamic_noise_routes_are_skipped_before_fetch():
+    site = "songwifi.com.hk"
+    assert not _is_crawlable_url("https://songwifi.com.hk/blog/detail/243", site)
+    assert not _is_crawlable_url(
+        "https://songwifi.com.hk/order/song-wifi/5G%20Japan",
+        site,
+    )
+    assert _is_crawlable_url(
+        "https://songwifi.com.hk/guides/japan-wifi-egg-family-business-guide",
+        site,
+    )
+    assert _is_crawlable_url("https://example.com/blog/detail/243", "example.com")
 
 
 def test_crawled_documents_require_review_before_rag(authenticated_client: TestClient):

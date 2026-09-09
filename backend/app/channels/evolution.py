@@ -161,6 +161,19 @@ class EvolutionChannelProvider(ChannelProvider):
             raw=response if isinstance(response, dict) else {},
         )
 
+    def profile_picture_url(self, address: str) -> str | None:
+        encoded = quote(self.instance_name, safe="")
+        response = self._request(
+            "POST",
+            f"/chat/fetchProfilePictureUrl/{encoded}",
+            payload={"number": self._recipient(address)},
+            timeout=10,
+        )
+        if not isinstance(response, dict):
+            return None
+        candidate = str(response.get("profilePictureUrl") or "").strip()
+        return candidate if candidate.startswith("https://") else None
+
     def verify_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> bool:
         del raw_body
         expected = settings.evolution_webhook_secret

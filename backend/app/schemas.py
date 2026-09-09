@@ -17,6 +17,7 @@ class ApiModel(BaseModel):
 class LoginRequest(BaseModel):
     email: str
     password: str
+    captcha_payload: str | None = Field(default=None, max_length=20000)
 
 
 class UserResponse(ApiModel):
@@ -228,6 +229,37 @@ class TeamResponse(ApiModel):
     is_default: bool
 
 
+class AgentCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: str = Field(min_length=3, max_length=255)
+    password: str = Field(min_length=8, max_length=128)
+    role: Literal["agent", "manager"] = "agent"
+    team_id: int | None = Field(default=None, ge=1)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("账号名称不能为空")
+        return normalized
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", normalized):
+            raise ValueError("请输入有效的登录邮箱")
+        return normalized
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("密码不能为空")
+        return value
+
+
 class AgentResponse(ApiModel):
     id: int
     name: str
@@ -414,6 +446,25 @@ class KnowledgeResponse(ApiModel):
     updated_at: datetime
 
 
+class KnowledgeLearningResponse(BaseModel):
+    id: int
+    status: Literal["pending", "pending_review", "approved", "rejected", "learned"]
+    canonical_question: str
+    language: str
+    answer: str
+    summary: str
+    example_questions: list[str]
+    occurrence_count: int
+    pending_count: int
+    knowledge_document_id: int | None
+    last_answered_by: str | None
+    last_seen_at: datetime
+    answered_at: datetime | None
+    summarized_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class KnowledgeSourceCreate(BaseModel):
     root_url: str = Field(min_length=8, max_length=2048)
     max_pages: int = Field(default=500, ge=1, le=500)
@@ -428,6 +479,7 @@ class KnowledgeSourceResponse(BaseModel):
     max_pages: int
     max_depth: int
     discovered_pages: int
+    processed_pages: int = 0
     imported_pages: int
     failed_pages: int
     draft_pages: int

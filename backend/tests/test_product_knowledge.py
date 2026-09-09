@@ -211,6 +211,7 @@ def test_crawl_job_persists_catalog_product_pages_as_reviewable_rag_documents(
             if page.metadata_json.get("extraction_mode") == "structured_product_catalog"
         ]
         assert source.imported_pages == 4
+        assert source.processed_pages == 1
         assert source.discovered_pages == 4
         assert len(product_pages) == 3
         assert all(page.review_status == "published" for page in product_pages)

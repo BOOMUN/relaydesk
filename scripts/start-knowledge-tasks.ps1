@@ -50,3 +50,4 @@ Start-AgentDeskTaskProcess -Name "knowledge-worker" -ModuleName "backend.app.kno
 Start-AgentDeskTaskProcess -Name "product-price-worker" -ModuleName "backend.app.product_price_worker"
 Start-AgentDeskTaskProcess -Name "knowledge-scheduler" -ModuleName "backend.app.knowledge_scheduler"
 Start-AgentDeskTaskProcess -Name "conversation-scheduler" -ModuleName "backend.app.conversation_scheduler"
+Start-AgentDeskTaskProcess -Name "webhook-worker" -ModuleName "backend.app.webhook_worker"

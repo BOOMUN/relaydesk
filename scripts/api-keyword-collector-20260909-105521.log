@@ -1,0 +1,6 @@
+INFO:     127.0.0.1:49824 - "POST /api/auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49824 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49824 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:49824 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63911 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63911 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK

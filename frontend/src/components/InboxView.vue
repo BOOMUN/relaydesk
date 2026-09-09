@@ -8,20 +8,26 @@ import {
   BookOpenText,
   Check,
   CheckCheck,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   CircleAlert,
   CircleUserRound,
   ClipboardList,
   Clock3,
+  Copy,
   Filter,
   EyeOff,
   FileCheck2,
+  Flag,
+  History,
   Inbox,
   Languages,
   ListChecks,
   MessageCirclePlus,
   MessageSquareText,
+  PanelRight,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -33,17 +39,21 @@ import {
   Sparkles,
   StickyNote,
   Tag,
+  Trash2,
   UserRoundCheck,
   Users,
   X,
   Zap,
 } from '@lucide/vue'
 import { api } from '../api'
+import ContactAvatar from './ContactAvatar.vue'
+import MessageBody from './MessageBody.vue'
 import { playHandoffChime } from '../handoff-audio'
 import { useLocale } from '../i18n'
 import type {
   ActionExecution,
   Agent,
+  AiHealth,
   AutomationFormSession,
   Bootstrap,
   Contact,
@@ -60,6 +70,53 @@ import type {
 
 const props = defineProps<{ session: Bootstrap }>()
 const { locale, t } = useLocale()
+
+const dismissedActionsStorageKey = [
+  'relaydesk',
+  'dismissed-action-errors',
+  'v1',
+  props.session.user.tenant_id,
+  props.session.user.id,
+].join(':')
+
+function readDismissedActionIds() {
+  if (typeof window === 'undefined') return new Set<string>()
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(dismissedActionsStorageKey) || '[]')
+    if (!Array.isArray(stored)) return new Set<string>()
+    return new Set(stored.filter((value): value is string => typeof value === 'string'))
+  } catch {
+    return new Set<string>()
+  }
+}
+
+function persistDismissedActionIds(ids: Set<string>) {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(
+      dismissedActionsStorageKey,
+      JSON.stringify([...ids].slice(-250)),
+    )
+  } catch {
+    // Storage can be unavailable in private or restricted browser contexts.
+  }
+}
+
+function readExistingProviderFailureCutoff() {
+  const storageKey = `${dismissedActionsStorageKey}:provider-unavailable-before`
+  if (typeof window === 'undefined') return Date.now()
+  try {
+    const stored = Number(window.localStorage.getItem(storageKey))
+    if (Number.isFinite(stored) && stored > 0) return stored
+    const cutoff = Date.now()
+    window.localStorage.setItem(storageKey, String(cutoff))
+    return cutoff
+  } catch {
+    return Date.now()
+  }
+}
+
+const existingProviderFailureCutoff = readExistingProviderFailureCutoff()
 
 const conversations = ref<Conversation[]>([])
 const selected = ref<Conversation | null>(null)
@@ -84,17 +141,40 @@ const agentFilter = ref('')
 const sort = ref('newest')
 const search = ref('')
 const showFilters = ref(false)
+const showDetails = ref(false)
+const showActivityDrawer = ref(false)
 
 const loading = ref(true)
 const refreshing = ref(false)
-const sending = ref(false)
+const activityLoading = ref(false)
+const activityError = ref('')
 const deliveryActionId = ref<number | null>(null)
-const messageBody = ref('')
-const composerMode = ref<'reply' | 'note'>('reply')
 const showQuickReplies = ref(false)
 const quickReplySearch = ref('')
 const errorMessage = ref('')
+type ComposerMode = 'reply' | 'note'
+type ComposerDraft = { body: string; mode: ComposerMode; revision: number }
+type ConversationNotice = { tone: 'success' | 'warning' | 'error'; text: string }
+const conversationDrafts = ref<Record<number, ComposerDraft>>({})
+const sendingConversationIds = ref<Set<number>>(new Set())
+const selectingConversationId = ref<number | null>(null)
+const conversationNotices = ref<Record<number, ConversationNotice>>({})
+const realtimeStatus = ref<'connecting' | 'connected' | 'reconnecting'>('connecting')
+const syncError = ref('')
+const unseenMessageCount = ref(0)
+const expandedReplyGroups = ref<Set<string>>(new Set())
+const locallyFlaggedReplyGroups = ref<Set<string>>(new Set())
+const aiHealth = ref<AiHealth>({
+  configured: props.session.integration.openai,
+  status: props.session.integration.openai ? 'unknown' : 'unconfigured',
+  last_success_at: null,
+  last_error_code: null,
+  model: null,
+  in_flight: 0,
+})
+const aiHealthEndpointAvailable = ref(true)
 const actionProcessingId = ref<string | null>(null)
+const dismissedActionIds = ref<Set<string>>(readDismissedActionIds())
 const showIdentityVerification = ref(false)
 const verifyingIdentity = ref(false)
 const identityForm = ref({
@@ -107,6 +187,7 @@ const translations = ref<Record<number, string>>({})
 const translationErrors = ref<Record<number, string>>({})
 const translatingMessageId = ref<number | null>(null)
 const translationMenu = ref<{ message: Message; x: number; y: number } | null>(null)
+const conversationMenu = ref<{ conversation: Conversation; x: number; y: number } | null>(null)
 const channelComposer = ref<'template' | 'buttons' | 'list' | null>(null)
 const channelSending = ref(false)
 const selectedTemplateId = ref<number | null>(null)
@@ -139,20 +220,86 @@ const conversationList = ref<HTMLElement | null>(null)
 const thread = ref<HTMLElement | null>(null)
 
 let pollTimer: number | undefined
+let aiHealthTimer: number | undefined
 let searchTimer: number | undefined
 let eventSource: EventSource | undefined
 let syncPromise: Promise<void> | undefined
 let syncQueued = false
 let translationRequestSequence = 0
+let selectionRequestSequence = 0
+let selectedRefreshSequence = 0
+let activityRequestSequence = 0
+let actionRequestSequence = 0
+let automationRequestSequence = 0
+const mutationSequenceByConversation = new Map<number, number>()
 let handoffEventsInitialized = false
 let activeHandoffIds = new Set<number>()
 let revealListOnNextRefresh = false
 
+function conversationDraft(conversationId: number) {
+  return conversationDrafts.value[conversationId] || { body: '', mode: 'reply' as ComposerMode, revision: 0 }
+}
+
+function updateConversationDraft(conversationId: number, patch: Partial<Pick<ComposerDraft, 'body' | 'mode'>>) {
+  const current = conversationDraft(conversationId)
+  const next = { ...current, ...patch }
+  if (next.body === current.body && next.mode === current.mode) return
+  conversationDrafts.value = {
+    ...conversationDrafts.value,
+    [conversationId]: { ...next, revision: current.revision + 1 },
+  }
+}
+
+function clearConversationDraftIfUnchanged(conversationId: number, revision: number) {
+  const current = conversationDraft(conversationId)
+  if (current.revision !== revision) return
+  conversationDrafts.value = {
+    ...conversationDrafts.value,
+    [conversationId]: { ...current, body: '', revision: current.revision + 1 },
+  }
+}
+
+function setConversationSending(conversationId: number, value: boolean) {
+  const next = new Set(sendingConversationIds.value)
+  if (value) next.add(conversationId)
+  else next.delete(conversationId)
+  sendingConversationIds.value = next
+}
+
+function setConversationNotice(conversationId: number, notice?: ConversationNotice) {
+  const next = { ...conversationNotices.value }
+  if (notice) next[conversationId] = notice
+  else delete next[conversationId]
+  conversationNotices.value = next
+}
+
+const messageBody = computed<string>({
+  get: () => selected.value ? conversationDraft(selected.value.id).body : '',
+  set: (body) => {
+    if (selected.value) updateConversationDraft(selected.value.id, { body })
+  },
+})
+
+const composerMode = computed<ComposerMode>({
+  get: () => selected.value ? conversationDraft(selected.value.id).mode : 'reply',
+  set: (mode) => {
+    if (selected.value) updateConversationDraft(selected.value.id, { mode })
+  },
+})
+
+const sending = computed(() => (
+  selected.value ? sendingConversationIds.value.has(selected.value.id) : false
+))
+
+const activeConversationNotice = computed(() => (
+  selected.value ? conversationNotices.value[selected.value.id] : undefined
+))
+
 const queueTabs = computed(() => [
+  { id: 'all', label: t('all'), icon: Inbox, count: stats.value.all },
   { id: 'mine', label: t('mine'), icon: CircleUserRound, count: stats.value.mine },
   { id: 'unassigned', label: t('unassigned'), icon: Users, count: stats.value.unassigned },
   { id: 'unread', label: t('unread'), icon: Bell, count: stats.value.unread },
-  { id: 'all', label: t('all'), icon: Inbox, count: stats.value.all },
 ])
 
 const statusTabs = computed(() => [
@@ -170,12 +317,29 @@ const statusLabel = computed<Record<string, string>>(() => ({
   blocked: locale.value === 'zh-TW' ? '已封鎖' : '已阻止',
 }))
 
+const manualConversationStatuses = ['open', 'pending', 'solved', 'blocked'] as const
+type ManualConversationStatus = typeof manualConversationStatuses[number]
+
+const conversationStatusOptions = computed(() => manualConversationStatuses.map((value) => ({
+  value,
+  label: statusLabel.value[value],
+})))
+
 const priorityLabel = computed<Record<string, string>>(() => ({
-  low: locale.value === 'zh-TW' ? '低' : '低',
-  normal: locale.value === 'zh-TW' ? '一般' : '普通',
-  high: locale.value === 'zh-TW' ? '高' : '高',
-  urgent: locale.value === 'zh-TW' ? '緊急' : '紧急',
+  low: locale.value === 'zh-TW' ? '普通用戶' : '普通用户',
+  normal: locale.value === 'zh-TW' ? '普通用戶' : '普通用户',
+  high: locale.value === 'zh-TW' ? 'VIP 用戶' : 'VIP 用户',
+  urgent: locale.value === 'zh-TW' ? 'VIP 用戶' : 'VIP 用户',
 }))
+
+const customerTierOptions = computed(() => [
+  { value: 'normal', label: locale.value === 'zh-TW' ? '普通用戶' : '普通用户' },
+  { value: 'high', label: locale.value === 'zh-TW' ? 'VIP 用戶' : 'VIP 用户' },
+])
+
+function customerTierPriority(priority: Conversation['priority']) {
+  return priority === 'high' || priority === 'urgent' ? 'high' : 'normal'
+}
 
 const routeLabel = computed<Record<string, string>>(() => ({
   greeting: locale.value === 'zh-TW' ? '問候' : '问候',
@@ -195,7 +359,82 @@ const deliveryLabel = computed<Record<string, string>>(() => ({
   unconfirmed: locale.value === 'zh-TW' ? '結果待確認' : '结果待确认',
 }))
 
+type MessageSource = NonNullable<Message['metadata_json']['sources']>[number]
+type ReplyGroup = {
+  key: string
+  primary: Message
+  parts: Message[]
+  sources: MessageSource[]
+  sessionStarted: boolean
+}
+type TimelineDay = { key: string; label: string; groups: ReplyGroup[] }
+
 const selectedMessages = computed(() => selected.value?.messages || [])
+const timelineDays = computed<TimelineDay[]>(() => {
+  const ordered = [...selectedMessages.value].sort((left, right) => {
+    const difference = new Date(left.created_at).getTime() - new Date(right.created_at).getTime()
+    return difference || left.id - right.id
+  })
+  const groups: ReplyGroup[] = []
+  let lastSessionId = ''
+  for (let index = 0; index < ordered.length; index += 1) {
+    const primary = ordered[index]
+    const parts = [primary]
+    const partCount = Number(primary.metadata_json.part_count || 1)
+    const partIndex = Number(primary.metadata_json.part_index || 1)
+    const explicitGroup = String(
+      primary.metadata_json.reply_group_id
+      || primary.metadata_json.source_message_id
+      || '',
+    )
+    if (primary.sender_type === 'ai' && partCount > 1 && partIndex === 1) {
+      for (let expected = 2; expected <= partCount; expected += 1) {
+        const candidate = ordered[index + 1]
+        if (!candidate || candidate.sender_type !== 'ai') break
+        const candidateGroup = String(
+          candidate.metadata_json.reply_group_id
+          || candidate.metadata_json.source_message_id
+          || '',
+        )
+        const sameExplicitGroup = explicitGroup ? candidateGroup === explicitGroup : true
+        const sameSession = !primary.metadata_json.ai_context_session_id
+          || !candidate.metadata_json.ai_context_session_id
+          || primary.metadata_json.ai_context_session_id === candidate.metadata_json.ai_context_session_id
+        if (
+          !sameExplicitGroup
+          || !sameSession
+          || Number(candidate.metadata_json.part_count || 1) !== partCount
+          || Number(candidate.metadata_json.part_index || 1) !== expected
+        ) break
+        parts.push(candidate)
+        index += 1
+      }
+    }
+    const sessionId = String(primary.metadata_json.ai_context_session_id || '')
+    const isAiReply = primary.sender_type === 'ai'
+    const sessionStarted = Boolean(isAiReply && lastSessionId && sessionId && sessionId !== lastSessionId)
+    if (isAiReply && sessionId) lastSessionId = sessionId
+    groups.push({
+      key: explicitGroup ? `reply-${explicitGroup}` : `message-${primary.id}`,
+      primary,
+      parts,
+      sources: uniqueSources(parts),
+      sessionStarted,
+    })
+  }
+
+  const days: TimelineDay[] = []
+  for (const group of groups) {
+    const key = messageDayKey(group.primary.created_at)
+    const previous = days[days.length - 1]
+    if (!previous || previous.key !== key) {
+      days.push({ key, label: formatMessageDay(group.primary.created_at), groups: [group] })
+    } else {
+      previous.groups.push(group)
+    }
+  }
+  return days
+})
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
 const pageDescription = computed(() => {
   if (!total.value) return '0'
@@ -215,7 +454,20 @@ const selectedTemplate = computed(() => (
 ))
 const visibleActions = computed(() => conversationActions.value
   .filter((item) => ['pending_confirmation', 'failed'].includes(item.status))
+  .filter((item) => !(
+    item.status === 'failed'
+    && item.error_code === 'provider_unavailable'
+    && new Date(item.created_at).getTime() <= existingProviderFailureCutoff
+  ))
+  .filter((item) => !dismissedActionIds.value.has(item.id))
   .slice(0, 4))
+
+function dismissConversationAction(actionId: string) {
+  const nextIds = new Set([...dismissedActionIds.value, actionId])
+  dismissedActionIds.value = nextIds
+  persistDismissedActionIds(nextIds)
+}
+
 const activeIdentityVerification = computed(() => identityVerifications.value.find((item) => (
   item.status === 'verified' && new Date(item.expires_at).getTime() > Date.now()
 )) || null)
@@ -245,6 +497,83 @@ const serviceWindowOpen = computed(() => Boolean(
   && new Date(selected.value.service_window_expires_at).getTime() > Date.now(),
 ))
 
+const latestAiMessage = computed(() => (
+  [...selectedMessages.value].reverse().find((message) => message.sender_type === 'ai') || null
+))
+
+const pendingFollowUp = computed(() => {
+  const message = latestAiMessage.value
+  if (!message?.metadata_json.awaiting_input) return null
+  return {
+    awaiting: message.metadata_json.awaiting_input,
+    context: message.metadata_json.context_query || '',
+  }
+})
+
+const handoffReason = computed(() => {
+  if (!selected.value || selected.value.ai_enabled) return ''
+  const message = [...selectedMessages.value].reverse().find((item) => (
+    item.sender_type === 'ai' && item.metadata_json.route === 'handoff'
+  ))
+  return String(
+    message?.metadata_json.safety_handoff_reason
+    || message?.metadata_json.reason
+    || selected.value.ai_route
+    || '',
+  )
+})
+
+const aiHealthLabel = computed(() => {
+  if (!aiHealth.value.configured || aiHealth.value.status === 'unconfigured') {
+    return locale.value === 'zh-TW' ? 'GPT 未設定' : 'GPT 未配置'
+  }
+  const labels: Record<AiHealth['status'], string> = locale.value === 'zh-TW'
+    ? {
+        unconfigured: 'GPT 未設定',
+        unknown: 'GPT 已設定',
+        healthy: 'GPT 正常',
+        busy: 'GPT 忙碌',
+        auth_error: 'GPT 驗證失效',
+        unavailable: 'GPT 無法使用',
+      }
+    : {
+        unconfigured: 'GPT 未配置',
+        unknown: 'GPT 已配置',
+        healthy: 'GPT 正常',
+        busy: 'GPT 繁忙',
+        auth_error: 'GPT 鉴权失效',
+        unavailable: 'GPT 不可用',
+      }
+  const inFlight = aiHealth.value.in_flight > 0 ? ` · ${aiHealth.value.in_flight}` : ''
+  return `${labels[aiHealth.value.status]}${inFlight}`
+})
+
+const aiHealthTone = computed(() => {
+  if (aiHealth.value.status === 'healthy') return 'healthy'
+  if (aiHealth.value.status === 'busy' || aiHealth.value.status === 'unknown') return 'unknown'
+  if (aiHealth.value.status === 'auth_error' || aiHealth.value.status === 'unavailable') return 'error'
+  return 'unconfigured'
+})
+
+const aiHealthTitle = computed(() => {
+  const details = [aiHealthLabel.value]
+  if (aiHealth.value.model) details.push(`模型：${aiHealth.value.model}`)
+  if (aiHealth.value.last_success_at) {
+    details.push(`最近成功：${formatFullMessageTime(aiHealth.value.last_success_at)}`)
+  }
+  if (aiHealth.value.last_error_code) details.push(`错误：${aiHealth.value.last_error_code}`)
+  if (!aiHealthEndpointAvailable.value) {
+    details.push(locale.value === 'zh-TW' ? '健康狀態暫時無法取得' : '健康状态暂时无法获取')
+  }
+  return details.join(' · ')
+})
+
+const realtimeLabel = computed(() => {
+  if (realtimeStatus.value === 'connected') return locale.value === 'zh-TW' ? '即時更新' : '实时更新'
+  if (realtimeStatus.value === 'reconnecting') return locale.value === 'zh-TW' ? '正在重連' : '正在重连'
+  return locale.value === 'zh-TW' ? '正在連線' : '正在连接'
+})
+
 const serviceWindow = computed(() => {
   if (!selected.value?.service_window_expires_at) return locale.value === 'zh-TW' ? '未知' : '未知'
   const remaining = new Date(selected.value.service_window_expires_at).getTime() - Date.now()
@@ -256,6 +585,23 @@ const serviceWindow = computed(() => {
 
 function dateLocale() {
   return locale.value === 'zh-TW' ? 'zh-TW' : 'zh-CN'
+}
+
+function messageDayKey(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return 'unknown'
+  return [date.getFullYear(), date.getMonth() + 1, date.getDate()].join('-')
+}
+
+function formatMessageDay(value: string) {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return locale.value === 'zh-TW' ? '未知日期' : '未知日期'
+  const today = new Date()
+  const yesterday = new Date(today)
+  yesterday.setDate(today.getDate() - 1)
+  if (date.toDateString() === today.toDateString()) return locale.value === 'zh-TW' ? '今天' : '今天'
+  if (date.toDateString() === yesterday.toDateString()) return locale.value === 'zh-TW' ? '昨天' : '昨天'
+  return new Intl.DateTimeFormat(dateLocale(), { year: 'numeric', month: 'long', day: 'numeric' }).format(date)
 }
 
 function formatListTime(value: string) {
@@ -271,8 +617,31 @@ function formatMessageTime(value: string) {
   return new Intl.DateTimeFormat(dateLocale(), { hour: '2-digit', minute: '2-digit' }).format(new Date(value))
 }
 
+function formatFullMessageTime(value: string) {
+  return new Intl.DateTimeFormat(dateLocale(), {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).format(new Date(value))
+}
+
 function formatActivityTime(value: string) {
   return new Intl.DateTimeFormat(dateLocale(), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value))
+}
+
+function formatRelativeActivityTime(value: string) {
+  const elapsed = Math.max(0, Date.now() - new Date(value).getTime())
+  const minutes = Math.floor(elapsed / 60_000)
+  if (minutes < 1) return locale.value === 'zh-TW' ? '剛剛' : '刚刚'
+  if (minutes < 60) return locale.value === 'zh-TW' ? `${minutes} 分鐘前` : `${minutes} 分钟前`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return locale.value === 'zh-TW' ? `${hours} 小時前` : `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  if (days < 7) return locale.value === 'zh-TW' ? `${days} 天前` : `${days} 天前`
+  return formatActivityTime(value)
 }
 
 function formatDateTime(value: string) {
@@ -319,12 +688,199 @@ function automationAnswer(field: { key?: string }) {
     : JSON.stringify(value)
 }
 
-function messageHasEnglish(message: Message) {
-  return message.content_type === 'text' && /[A-Za-z]/.test(message.body)
+function messageNeedsTranslation(message: Message) {
+  return message.content_type === 'text' && message.metadata_json.language === 'en'
+}
+
+const legacyCustomerSourceSection = /\r?\n\r?\n(?:Sources|参考来源|參考來源)[ \t]*\r?\n[\s\S]*?(?=\r?\n————————————(?:\r?\n|$)|$)/iu
+
+function displayedMessageBody(message: Message) {
+  if (message.sender_type !== 'ai' || !message.metadata_json.sources?.length) return message.body
+  return message.body.replace(legacyCustomerSourceSection, '').replace(/\n{3,}/g, '\n\n')
+}
+
+function sourceHref(source: MessageSource) {
+  const candidate = String(source.source_url || source.source || '').trim()
+  return /^https?:\/\/[^\s]+$/i.test(candidate) ? candidate : null
+}
+
+function uniqueSources(messages: Message[]) {
+  const seen = new Set<string>()
+  const result: MessageSource[] = []
+  for (const message of messages) {
+    for (const source of message.metadata_json.sources || []) {
+      const key = [source.document_id, source.product_id, sourceHref(source), source.title].join('|')
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push(source)
+    }
+  }
+  return result
+}
+
+function replyGroupText(group: ReplyGroup) {
+  return group.parts.map((part) => displayedMessageBody(part)).join('\n\n')
+}
+
+function shouldCollapseReplyGroup(group: ReplyGroup) {
+  const value = replyGroupText(group)
+  return group.primary.sender_type === 'ai' && (value.length > 900 || value.split('\n').length > 18)
+}
+
+function isReplyGroupExpanded(group: ReplyGroup) {
+  return expandedReplyGroups.value.has(group.key)
+}
+
+function toggleReplyGroup(group: ReplyGroup) {
+  const next = new Set(expandedReplyGroups.value)
+  if (next.has(group.key)) next.delete(group.key)
+  else next.add(group.key)
+  expandedReplyGroups.value = next
+}
+
+async function copyReplyGroup(group: ReplyGroup) {
+  try {
+    await navigator.clipboard.writeText(replyGroupText(group))
+    if (selected.value) {
+      setConversationNotice(selected.value.id, {
+        tone: 'success',
+        text: locale.value === 'zh-TW' ? '已複製 AI 回答' : '已复制 AI 回答',
+      })
+    }
+  } catch {
+    if (selected.value) {
+      setConversationNotice(selected.value.id, {
+        tone: 'error',
+        text: locale.value === 'zh-TW' ? '無法複製，請手動選取內容' : '无法复制，请手动选择内容',
+      })
+    }
+  }
+}
+
+function toggleLocalReplyFlag(group: ReplyGroup) {
+  const next = new Set(locallyFlaggedReplyGroups.value)
+  const removing = next.has(group.key)
+  if (removing) next.delete(group.key)
+  else next.add(group.key)
+  locallyFlaggedReplyGroups.value = next
+  if (selected.value) {
+    setConversationNotice(selected.value.id, {
+      tone: 'warning',
+      text: removing
+        ? (locale.value === 'zh-TW' ? '已移除目前頁面的待覆核標記' : '已移除当前页面的待复核标记')
+        : (locale.value === 'zh-TW' ? '已在目前頁面標記待覆核，尚未提交伺服器' : '已在当前页面标记待复核，尚未提交服务器'),
+    })
+  }
+}
+
+function awaitingInputDescription(value: string | boolean | null | undefined = pendingFollowUp.value?.awaiting) {
+  const labels: Record<string, string> = locale.value === 'zh-TW'
+    ? {
+        destination_or_product: '目的地或商品',
+        destination: '目的地',
+        product: '商品',
+        rental_period: '租用日期或天數',
+      }
+    : {
+        destination_or_product: '目的地或商品',
+        destination: '目的地',
+        product: '商品',
+        rental_period: '租用日期或天数',
+      }
+  if (typeof value === 'string') return labels[value] || value
+  return locale.value === 'zh-TW' ? '更多資料' : '更多信息'
+}
+
+function handoffReasonLabel(value: string) {
+  const labels: Record<string, string> = locale.value === 'zh-TW'
+    ? {
+        handoff: '客戶需要人工協助',
+        handoff_text: '回答已要求人工接管',
+        language_mismatch: '回答語言不符合要求',
+        insufficient_knowledge: '知識資料不足',
+        low_confidence: '回答可信度不足',
+        user_requested: '客戶要求人工客服',
+      }
+    : {
+        handoff: '客户需要人工协助',
+        handoff_text: '回答已要求人工接管',
+        language_mismatch: '回答语言不符合要求',
+        insufficient_knowledge: '知识资料不足',
+        low_confidence: '回答可信度不足',
+        user_requested: '客户要求人工客服',
+      }
+  return labels[value] || value.replaceAll('_', ' ')
 }
 
 function closeTranslationMenu() {
   translationMenu.value = null
+}
+
+function closeConversationMenu() {
+  conversationMenu.value = null
+}
+
+function openConversationMenu(event: MouseEvent, conversation: Conversation) {
+  closeTranslationMenu()
+  const menuWidth = 208
+  const menuHeight = 266
+  conversationMenu.value = {
+    conversation,
+    x: Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth - 8)),
+    y: Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8)),
+  }
+}
+
+async function updateConversationStatusFromMenu(status: ManualConversationStatus) {
+  const target = conversationMenu.value?.conversation
+  closeConversationMenu()
+  if (!target || target.status === status) return
+
+  if (selected.value?.id === target.id) {
+    await updateConversation({ status })
+    return
+  }
+
+  errorMessage.value = ''
+  try {
+    await api.patch<Conversation>(`/api/conversations/${target.id}`, { status })
+    await Promise.all([refreshList(), refreshStats()])
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : (
+      locale.value === 'zh-TW' ? '無法更新會話狀態' : '无法更新会话状态'
+    )
+  }
+}
+
+async function archiveConversationFromMenu() {
+  const target = conversationMenu.value?.conversation
+  closeConversationMenu()
+  if (!target) return
+  const prompt = locale.value === 'zh-TW'
+    ? `確定從收件匣刪除「${target.contact.display_name}」的對話？\n\n對話內容與審計記錄會保留；客戶再次傳訊時會自動恢復。`
+    : `确定从收件匣删除“${target.contact.display_name}”的对话？\n\n对话内容与审计记录会保留；客户再次发消息时会自动恢复。`
+  if (!window.confirm(prompt)) return
+  errorMessage.value = ''
+  try {
+    await api.delete(`/api/conversations/${target.id}`)
+    if (selected.value?.id === target.id) {
+      selected.value = null
+      showDetails.value = false
+      showActivityDrawer.value = false
+      profileDirty.value = false
+      messageBody.value = ''
+      activity.value = []
+      conversationActions.value = []
+      automationSessions.value = []
+      identityVerifications.value = []
+      clearTemporaryTranslations()
+    }
+    await Promise.all([refreshList(), refreshStats()])
+  } catch (error) {
+    errorMessage.value = error instanceof Error ? error.message : (
+      locale.value === 'zh-TW' ? '無法刪除對話' : '无法删除对话'
+    )
+  }
 }
 
 function openTranslationMenu(event: MouseEvent, message: Message) {
@@ -347,7 +903,7 @@ function clearTemporaryTranslations() {
 
 async function translateContextMessage() {
   const target = translationMenu.value?.message
-  if (!selected.value || !target || !messageHasEnglish(target) || translatingMessageId.value !== null) return
+  if (!selected.value || !target || !messageNeedsTranslation(target) || translatingMessageId.value !== null) return
   const conversationId = selected.value.id
   const requestSequence = ++translationRequestSequence
   closeTranslationMenu()
@@ -390,10 +946,23 @@ function handleTranslationMenuKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') closeTranslationMenu()
 }
 
+function handleConversationMenuKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') closeConversationMenu()
+}
+
 function activityText(item: ConversationActivity) {
   if (item.action === 'conversation.note_added') return t('activityNote')
   if (item.action === 'conversation.message_sent') return t('activitySent')
   return t('activityUpdated')
+}
+
+function activityTone(item: ConversationActivity) {
+  const action = item.action.toLowerCase()
+  if (action.includes('failed') || action.includes('error')) return 'error'
+  if (action.includes('handoff') || action.includes('blocked')) return 'warning'
+  if (action.includes('ai') || action.includes('resume')) return 'ai'
+  if (action.includes('whatsapp') || action.includes('message')) return 'whatsapp'
+  return 'staff'
 }
 
 function prepareContactDraft(contact: Contact) {
@@ -432,24 +1001,66 @@ async function refreshList(selectFirst = false) {
 }
 
 async function loadActivity(id: number) {
-  activity.value = await api.get<ConversationActivity[]>(`/api/conversations/${id}/activity`)
+  const requestSequence = ++activityRequestSequence
+  activityLoading.value = true
+  activityError.value = ''
+  try {
+    const rows = await api.get<ConversationActivity[]>(`/api/conversations/${id}/activity`)
+    if (requestSequence === activityRequestSequence && selected.value?.id === id) activity.value = rows
+  } catch (error) {
+    if (requestSequence === activityRequestSequence && selected.value?.id === id) {
+      activityError.value = error instanceof Error ? error.message : (
+        locale.value === 'zh-TW' ? '活動記錄載入失敗' : '活动记录加载失败'
+      )
+    }
+    throw error
+  } finally {
+    if (requestSequence === activityRequestSequence) activityLoading.value = false
+  }
+}
+
+async function reloadActivity() {
+  if (!selected.value) return
+  try {
+    await loadActivity(selected.value.id)
+  } catch {
+    // The drawer renders the preserved API error and exposes an explicit retry action.
+  }
+}
+
+function openActivityDrawer() {
+  showActivityDrawer.value = true
+  void reloadActivity()
+}
+
+function closeActivityDrawer() {
+  showActivityDrawer.value = false
+}
+
+function handleActivityDrawerKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && showActivityDrawer.value) closeActivityDrawer()
 }
 
 async function loadConversationActions(id: number) {
-  conversationActions.value = await api.get<ActionExecution[]>(
+  const requestSequence = ++actionRequestSequence
+  const rows = await api.get<ActionExecution[]>(
     `/api/actions?conversation_id=${id}&limit=50`,
   )
+  if (requestSequence === actionRequestSequence && selected.value?.id === id) conversationActions.value = rows
 }
 
 async function loadAutomationContext(id: number) {
+  const requestSequence = ++automationRequestSequence
   const [sessions, verifications] = await Promise.all([
     api.get<AutomationFormSession[]>(`/api/automation/sessions?conversation_id=${id}&limit=20`),
     api.get<IdentityVerification[]>(
       `/api/automation/conversations/${id}/identity-verifications`,
     ),
   ])
-  automationSessions.value = sessions
-  identityVerifications.value = verifications
+  if (requestSequence === automationRequestSequence && selected.value?.id === id) {
+    automationSessions.value = sessions
+    identityVerifications.value = verifications
+  }
 }
 
 async function loadWhatsAppTemplates() {
@@ -468,29 +1079,46 @@ async function selectConversation(id: number) {
     automationSessions.value = []
     identityVerifications.value = []
   }
+  const requestSequence = ++selectionRequestSequence
+  selectingConversationId.value = id
   errorMessage.value = ''
-  selected.value = await api.patch<Conversation>(`/api/conversations/${id}`, { mark_read: true })
-  prepareContactDraft(selected.value.contact)
-  const index = conversations.value.findIndex((item) => item.id === id)
-  if (index >= 0) conversations.value[index] = { ...conversations.value[index], unread_count: 0 }
-  await Promise.all([
-    loadActivity(id),
-    loadConversationActions(id),
-    loadAutomationContext(id),
-    refreshStats(),
-  ])
-  await scrollToBottom()
+  try {
+    const detail = await api.patch<Conversation>(`/api/conversations/${id}`, { mark_read: true })
+    if (requestSequence !== selectionRequestSequence) return
+    selected.value = detail
+    unseenMessageCount.value = 0
+    prepareContactDraft(detail.contact)
+    const index = conversations.value.findIndex((item) => item.id === id)
+    if (index >= 0) conversations.value[index] = { ...conversations.value[index], unread_count: 0 }
+    await Promise.allSettled([
+      loadActivity(id),
+      loadConversationActions(id),
+      loadAutomationContext(id),
+      refreshStats(),
+    ])
+    if (requestSequence === selectionRequestSequence && selected.value?.id === id) await scrollToBottom()
+  } catch (error) {
+    if (requestSequence === selectionRequestSequence) {
+      errorMessage.value = error instanceof Error ? error.message : (
+        locale.value === 'zh-TW' ? '無法載入會話' : '无法加载会话'
+      )
+    }
+  } finally {
+    if (requestSequence === selectionRequestSequence) selectingConversationId.value = null
+  }
 }
 
 async function refreshSelected() {
   if (!selected.value) return
   const id = selected.value.id
+  const requestSequence = ++selectedRefreshSequence
   const localContact = selected.value.contact
   const detail = await api.get<Conversation>(`/api/conversations/${id}`)
+  if (requestSequence !== selectedRefreshSequence || selected.value?.id !== id) return
   if (profileDirty.value) detail.contact = localContact
   selected.value = detail
   if (!profileDirty.value) prepareContactDraft(detail.contact)
-  await Promise.all([loadActivity(id), loadConversationActions(id), loadAutomationContext(id)])
+  await Promise.allSettled([loadActivity(id), loadConversationActions(id), loadAutomationContext(id)])
 }
 
 function syncFromServer() {
@@ -503,6 +1131,12 @@ function syncFromServer() {
         syncQueued = false
         await Promise.all([refreshList(), refreshStats(), refreshSelected(), refreshQuickReplies()])
       }
+      syncError.value = ''
+    } catch (error) {
+      syncError.value = error instanceof Error ? error.message : (
+        locale.value === 'zh-TW' ? '即時資料同步失敗' : '实时数据同步失败'
+      )
+      throw error
     } finally {
       refreshing.value = false
       syncPromise = undefined
@@ -514,6 +1148,21 @@ function syncFromServer() {
 async function scrollToBottom() {
   await nextTick()
   if (thread.value) thread.value.scrollTop = thread.value.scrollHeight
+}
+
+function isThreadNearBottom() {
+  if (!thread.value) return true
+  return thread.value.scrollHeight - thread.value.scrollTop - thread.value.clientHeight < 96
+}
+
+function handleThreadScroll() {
+  closeTranslationMenu()
+  if (isThreadNearBottom()) unseenMessageCount.value = 0
+}
+
+async function scrollToLatest() {
+  unseenMessageCount.value = 0
+  await scrollToBottom()
 }
 
 function isPinnedHandoff(conversation: Conversation) {
@@ -553,66 +1202,96 @@ async function applyLocalMessageActivity(
 
 async function updateConversation(patch: Record<string, unknown>) {
   if (!selected.value) return
+  const conversationId = selected.value.id
+  const requestSequence = (mutationSequenceByConversation.get(conversationId) || 0) + 1
+  mutationSequenceByConversation.set(conversationId, requestSequence)
+  const localContact = selected.value.contact
+  const preserveLocalContact = profileDirty.value
   errorMessage.value = ''
   try {
-    const localContact = selected.value.contact
-    const updated = await api.patch<Conversation>(`/api/conversations/${selected.value.id}`, patch)
-    if (profileDirty.value) updated.contact = localContact
-    selected.value = updated
-    await Promise.all([refreshList(), refreshStats(), loadActivity(selected.value.id)])
+    const updated = await api.patch<Conversation>(`/api/conversations/${conversationId}`, patch)
+    const isCurrentMutation = mutationSequenceByConversation.get(conversationId) === requestSequence
+    if (preserveLocalContact) updated.contact = localContact
+    if (isCurrentMutation && selected.value?.id === conversationId) selected.value = updated
+    await Promise.allSettled([
+      refreshList(),
+      refreshStats(),
+      selected.value?.id === conversationId ? loadActivity(conversationId) : Promise.resolve(),
+    ])
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : '更新失敗'
+    if (
+      selected.value?.id === conversationId
+      && mutationSequenceByConversation.get(conversationId) === requestSequence
+    ) errorMessage.value = error instanceof Error ? error.message : '更新失敗'
   }
 }
 
 async function sendMessage() {
   if (!selected.value || !messageBody.value.trim() || sending.value) return
   const conversationId = selected.value.id
-  const outboundBody = messageBody.value.trim()
-  const isInternal = composerMode.value === 'note'
-  sending.value = true
+  const draft = conversationDraft(conversationId)
+  const outboundBody = draft.body.trim()
+  const isInternal = draft.mode === 'note'
+  setConversationSending(conversationId, true)
+  setConversationNotice(conversationId)
   errorMessage.value = ''
-  if (!isInternal) {
-    await applyLocalMessageActivity(conversationId, {
-      body: outboundBody,
-      sender_type: 'agent',
-      created_at: new Date().toISOString(),
-    })
-  }
+  let message: Message | null = null
   try {
-    const message = await api.post<Message>(`/api/conversations/${conversationId}/messages`, {
+    message = await api.post<Message>(`/api/conversations/${conversationId}/messages`, {
       body: outboundBody,
       internal: isInternal,
     })
+  } catch (error) {
+    const text = error instanceof Error ? error.message : '傳送失敗'
+    setConversationNotice(conversationId, { tone: 'error', text })
+    if (selected.value?.id === conversationId) errorMessage.value = text
+    return
+  } finally {
+    setConversationSending(conversationId, false)
+  }
+
+  if (!message) return
+
+  upsertSelectedMessage(conversationId, message)
+  if (!isInternal) {
     if (selected.value?.id === conversationId) {
-      selected.value.messages = [...(selected.value.messages || []), message]
+      selected.value.last_message = message.body
+      selected.value.last_message_at = message.created_at
+      selected.value.last_message_sender = message.sender_type
     }
-    if (!isInternal) {
-      if (selected.value?.id === conversationId) {
-        selected.value.last_message = message.body
-        selected.value.last_message_at = message.created_at
-        selected.value.last_message_sender = message.sender_type
-      }
-      await applyLocalMessageActivity(conversationId, message)
-    }
-    if (selected.value?.id === conversationId) {
-      selected.value.assigned_user_id = props.session.user.id
-      selected.value.assigned_user = props.session.user.name
-    }
-    messageBody.value = ''
+    await applyLocalMessageActivity(conversationId, message)
+  }
+  if (selected.value?.id === conversationId) {
+    selected.value.assigned_user_id = props.session.user.id
+    selected.value.assigned_user = props.session.user.name
     showQuickReplies.value = false
+  }
+  clearConversationDraftIfUnchanged(conversationId, draft.revision)
+  if (selected.value?.id === conversationId) await scrollToBottom()
+
+  try {
     await Promise.all([
       refreshList(),
       refreshStats(),
-      selected.value ? loadActivity(selected.value.id) : Promise.resolve(),
+      selected.value?.id === conversationId ? loadActivity(conversationId) : Promise.resolve(),
     ])
-    if (selected.value?.id === conversationId) await scrollToBottom()
-  } catch (error) {
-    if (!isInternal) await refreshList()
-    errorMessage.value = error instanceof Error ? error.message : '傳送失敗'
-  } finally {
-    sending.value = false
+  } catch {
+    setConversationNotice(conversationId, {
+      tone: 'warning',
+      text: locale.value === 'zh-TW'
+        ? '訊息已傳送，列表同步稍有延遲'
+        : '消息已发送，列表同步稍有延迟',
+    })
   }
+}
+
+function upsertSelectedMessage(conversationId: number, message: Message) {
+  if (selected.value?.id !== conversationId) return
+  const messages = selected.value.messages || []
+  const index = messages.findIndex((item) => item.id === message.id)
+  selected.value.messages = index < 0
+    ? [...messages, message]
+    : messages.map((item) => item.id === message.id ? message : item)
 }
 
 function replaceSelectedMessage(updated: Message) {
@@ -624,14 +1303,16 @@ function replaceSelectedMessage(updated: Message) {
 
 async function reconcileDelivery(message: Message) {
   if (!selected.value || deliveryActionId.value !== null) return
+  const conversationId = selected.value.id
   deliveryActionId.value = message.id
   errorMessage.value = ''
   try {
     const updated = await api.post<Message>(
-      `/api/conversations/${selected.value.id}/messages/${message.id}/delivery/reconcile`,
+      `/api/conversations/${conversationId}/messages/${message.id}/delivery/reconcile`,
     )
-    replaceSelectedMessage(updated)
+    if (selected.value?.id === conversationId) replaceSelectedMessage(updated)
   } catch (error) {
+    if (selected.value?.id !== conversationId) return
     errorMessage.value = error instanceof Error ? error.message : (
       locale.value === 'zh-TW' ? '無法更新傳送狀態' : '无法更新发送状态'
     )
@@ -642,6 +1323,7 @@ async function reconcileDelivery(message: Message) {
 
 async function retryDelivery(message: Message) {
   if (!selected.value || deliveryActionId.value !== null) return
+  const conversationId = selected.value.id
   const prompt = locale.value === 'zh-TW'
     ? '確定重新傳送這則失敗訊息嗎？系統只允許重試明確失敗的訊息。'
     : '确定重新发送这条失败消息吗？系统只允许重试明确失败的消息。'
@@ -650,11 +1332,14 @@ async function retryDelivery(message: Message) {
   errorMessage.value = ''
   try {
     const updated = await api.post<Message>(
-      `/api/conversations/${selected.value.id}/messages/${message.id}/retry`,
+      `/api/conversations/${conversationId}/messages/${message.id}/retry`,
     )
-    replaceSelectedMessage(updated)
-    await loadActivity(selected.value.id)
+    if (selected.value?.id === conversationId) {
+      replaceSelectedMessage(updated)
+      await loadActivity(conversationId)
+    }
   } catch (error) {
+    if (selected.value?.id !== conversationId) return
     errorMessage.value = error instanceof Error ? error.message : (
       locale.value === 'zh-TW' ? '重試失敗' : '重试失败'
     )
@@ -674,6 +1359,31 @@ function actionTitle(item: ActionExecution) {
     'rest.api.call': 'REST API Action',
   }
   return labels[item.action_name] || item.action_name
+}
+
+function actionDescription(item: ActionExecution) {
+  const description = item.failure_reason || item.confirmation_reason || item.purpose
+  if (description === 'This model-proposed action changes customer or outbound channel state.') {
+    return locale.value === 'zh-TW'
+      ? '此操作由模型提出，將變更客戶或對外通訊管道的狀態。'
+      : '此操作由模型提出，将变更客户或对外通信渠道的状态。'
+  }
+  return description
+}
+
+function actionMetadata(item: ActionExecution) {
+  if (item.error_code) return item.error_code
+  const requesterLabels: Record<ActionExecution['requested_by_type'], string> = {
+    user: locale.value === 'zh-TW' ? '客服' : '客服',
+    system: locale.value === 'zh-TW' ? '系統' : '系统',
+    model: 'AI 模型',
+  }
+  const riskLabels: Record<ActionExecution['risk_level'], string> = {
+    low: locale.value === 'zh-TW' ? '低風險' : '低风险',
+    medium: locale.value === 'zh-TW' ? '中風險' : '中风险',
+    high: locale.value === 'zh-TW' ? '高風險' : '高风险',
+  }
+  return `${requesterLabels[item.requested_by_type]} · ${riskLabels[item.risk_level]}`
 }
 
 function canConfirmAction(item: ActionExecution) {
@@ -728,6 +1438,7 @@ async function verifyIdentity() {
 
 async function confirmConversationAction(item: ActionExecution) {
   if (!selected.value || actionProcessingId.value !== null) return
+  const conversationId = selected.value.id
   if (!canConfirmAction(item)) {
     openIdentityVerificationModal()
     return
@@ -742,8 +1453,13 @@ async function confirmConversationAction(item: ActionExecution) {
   errorMessage.value = ''
   try {
     await api.post<ActionExecution>(`/api/actions/${item.id}/confirm`)
-    await Promise.all([refreshSelected(), refreshList(), refreshStats()])
+    await Promise.all([
+      refreshList(),
+      refreshStats(),
+      selected.value?.id === conversationId ? refreshSelected() : Promise.resolve(),
+    ])
   } catch (error) {
+    if (selected.value?.id !== conversationId) return
     errorMessage.value = error instanceof Error ? error.message : 'Action 執行失敗'
   } finally {
     actionProcessingId.value = null
@@ -752,12 +1468,14 @@ async function confirmConversationAction(item: ActionExecution) {
 
 async function rejectConversationAction(item: ActionExecution) {
   if (!selected.value) return
+  const conversationId = selected.value.id
   const reason = window.prompt(locale.value === 'zh-TW' ? '請輸入拒絕原因' : '请输入拒绝原因')
   if (!reason?.trim()) return
   try {
     await api.post<ActionExecution>(`/api/actions/${item.id}/reject`, { reason: reason.trim() })
-    await loadConversationActions(selected.value.id)
+    if (selected.value?.id === conversationId) await loadConversationActions(conversationId)
   } catch (error) {
+    if (selected.value?.id !== conversationId) return
     errorMessage.value = error instanceof Error ? error.message : 'Action 拒絕失敗'
   }
 }
@@ -784,11 +1502,13 @@ function addInteractiveItem() {
 async function sendChannelMessage() {
   if (!selected.value || !channelComposer.value || channelSending.value) return
   const conversationId = selected.value.id
+  const outboundMode = channelComposer.value
   channelSending.value = true
+  setConversationNotice(conversationId)
   errorMessage.value = ''
+  let message: Message | null = null
   try {
-    let message: Message
-    if (channelComposer.value === 'template') {
+    if (outboundMode === 'template') {
       if (!selectedTemplateId.value) throw new Error('請選擇已批准的 WhatsApp 範本')
       const components = templateParameters.value.length
         ? [{ type: 'body', parameters: templateParameters.value.map((text) => ({ type: 'text', text })) }]
@@ -800,12 +1520,12 @@ async function sendChannelMessage() {
     } else {
       if (!interactiveForm.value.body.trim()) throw new Error('請輸入訊息內容')
       const common = {
-        kind: channelComposer.value,
+        kind: outboundMode,
         body: interactiveForm.value.body.trim(),
         header: interactiveForm.value.header.trim() || null,
         footer: interactiveForm.value.footer.trim() || null,
       }
-      const payload = channelComposer.value === 'buttons'
+      const payload = outboundMode === 'buttons'
         ? {
             ...common,
             buttons: interactiveForm.value.buttons
@@ -831,20 +1551,41 @@ async function sendChannelMessage() {
         payload,
       )
     }
-    if (selected.value?.id === conversationId) {
-      selected.value.messages = [...(selected.value.messages || []), message]
-      selected.value.last_message = message.body
-      selected.value.last_message_at = message.created_at
-      selected.value.last_message_sender = message.sender_type
-    }
-    await applyLocalMessageActivity(conversationId, message)
-    channelComposer.value = null
-    await Promise.all([refreshList(), refreshStats(), loadConversationActions(conversationId)])
-    if (selected.value?.id === conversationId) await scrollToBottom()
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : 'WhatsApp 訊息傳送失敗'
+    const text = error instanceof Error ? error.message : 'WhatsApp 消息发送失败'
+    setConversationNotice(conversationId, { tone: 'error', text })
+    if (selected.value?.id === conversationId) errorMessage.value = text
+    return
   } finally {
     channelSending.value = false
+  }
+
+  if (!message) return
+  upsertSelectedMessage(conversationId, message)
+  if (selected.value?.id === conversationId) {
+    selected.value.last_message = message.body
+    selected.value.last_message_at = message.created_at
+    selected.value.last_message_sender = message.sender_type
+  }
+  await applyLocalMessageActivity(conversationId, message)
+  channelComposer.value = null
+  if (selected.value?.id === conversationId) await scrollToBottom()
+
+  try {
+    await Promise.all([
+      refreshList(),
+      refreshStats(),
+      selected.value?.id === conversationId
+        ? loadConversationActions(conversationId)
+        : Promise.resolve(),
+    ])
+  } catch {
+    setConversationNotice(conversationId, {
+      tone: 'warning',
+      text: locale.value === 'zh-TW'
+        ? 'WhatsApp 消息已傳送，列表同步稍有延遲'
+        : 'WhatsApp 消息已发送，列表同步稍有延迟',
+    })
   }
 }
 
@@ -856,6 +1597,8 @@ function insertQuickReply(item: QuickReply) {
 
 async function saveContactProfile() {
   if (!selected.value || savingContact.value) return
+  const conversationId = selected.value.id
+  const contactId = selected.value.contact.id
   savingContact.value = true
   errorMessage.value = ''
   try {
@@ -864,16 +1607,18 @@ async function saveContactProfile() {
       const key = field.key.trim()
       if (key) attributes[key] = field.value.trim()
     }
-    const contact = await api.patch<Contact>(`/api/contacts/${selected.value.contact.id}`, {
+    const contact = await api.patch<Contact>(`/api/contacts/${contactId}`, {
       display_name: selected.value.contact.display_name,
       language: selected.value.contact.language,
       tags: selected.value.contact.tags,
       custom_attributes: attributes,
     })
+    if (selected.value?.id !== conversationId) return
     selected.value.contact = contact
     prepareContactDraft(contact)
     await refreshList()
   } catch (error) {
+    if (selected.value?.id !== conversationId) return
     errorMessage.value = error instanceof Error ? error.message : '儲存失敗'
   } finally {
     savingContact.value = false
@@ -907,6 +1652,37 @@ function changePage(nextPage: number) {
   void refreshList()
 }
 
+function replyGroupTranslationTarget(group: ReplyGroup) {
+  return group.parts.find(messageNeedsTranslation) || group.primary
+}
+
+function replyGroupNeedsTranslation(group: ReplyGroup) {
+  return group.parts.some(messageNeedsTranslation)
+}
+
+async function loadAiHealth() {
+  try {
+    const result = await api.get<AiHealth>('/api/health/ai')
+    aiHealth.value = {
+      configured: Boolean(result.configured),
+      status: result.status,
+      last_success_at: result.last_success_at || null,
+      last_error_code: result.last_error_code || null,
+      model: result.model || null,
+      in_flight: Math.max(0, Number(result.in_flight) || 0),
+    }
+    aiHealthEndpointAvailable.value = true
+  } catch {
+    aiHealthEndpointAvailable.value = false
+    aiHealth.value = {
+      ...aiHealth.value,
+      configured: props.session.integration.openai,
+      status: props.session.integration.openai ? 'unknown' : 'unconfigured',
+      in_flight: 0,
+    }
+  }
+}
+
 async function simulateInbound() {
   if (simulating.value) return
   simulating.value = true
@@ -923,14 +1699,23 @@ async function simulateInbound() {
   }
 }
 
-function scheduleEventRefresh(revealList = false) {
+function scheduleEventRefresh(revealList = false, conversationId?: number) {
+  const selectedId = selected.value?.id
+  const shouldFollowThread = Boolean(
+    conversationId && selectedId === conversationId && isThreadNearBottom(),
+  )
   revealListOnNextRefresh ||= revealList
   void syncFromServer().then(async () => {
-    if (!revealListOnNextRefresh) return
-    revealListOnNextRefresh = false
-    await nextTick()
-    if (conversationList.value) conversationList.value.scrollTop = 0
-  })
+    if (conversationId && selected.value?.id === conversationId) {
+      if (shouldFollowThread) await scrollToBottom()
+      else unseenMessageCount.value += 1
+    }
+    if (revealListOnNextRefresh) {
+      revealListOnNextRefresh = false
+      await nextTick()
+      if (conversationList.value) conversationList.value.scrollTop = 0
+    }
+  }).catch(() => undefined)
 }
 
 function handleInboxEvent(event: MessageEvent<string>) {
@@ -955,11 +1740,15 @@ function handleInboxEvent(event: MessageEvent<string>) {
       activeHandoffIds = nextHandoffIds
       handoffEventsInitialized = true
     }
-    if (payload.type === 'inbox.updated' && payload.activity === 'message') {
-      page.value = 1
-      revealListOnNextRefresh = true
-    }
     if (payload.type === 'inbox.updated' && payload.activity === 'initial') return
+    const conversationId = Number(payload.conversation_id)
+    scheduleEventRefresh(
+      revealListOnNextRefresh,
+      payload.activity === 'message' && Number.isInteger(conversationId)
+        ? conversationId
+        : undefined,
+    )
+    return
   } catch {
     // A malformed optional event payload must not stop normal inbox refreshes.
   }
@@ -991,8 +1780,14 @@ watch(search, () => {
 
 onMounted(async () => {
   document.addEventListener('click', closeTranslationMenu)
+  document.addEventListener('click', closeConversationMenu)
   document.addEventListener('keydown', handleTranslationMenuKeydown)
+  document.addEventListener('keydown', handleConversationMenuKeydown)
+  document.addEventListener('keydown', handleActivityDrawerKeydown)
   window.addEventListener('blur', closeTranslationMenu)
+  window.addEventListener('blur', closeConversationMenu)
+  void loadAiHealth()
+  aiHealthTimer = window.setInterval(() => void loadAiHealth(), 30_000)
   try {
     const [teamRows, agentRows, replyRows] = await Promise.all([
       api.get<Team[]>('/api/teams'),
@@ -1007,7 +1802,14 @@ onMounted(async () => {
     await refreshList(true)
     eventSource = new EventSource('/api/events')
     eventSource.onmessage = handleInboxEvent
-    pollTimer = window.setInterval(() => void syncFromServer(), 30_000)
+    eventSource.onopen = () => {
+      realtimeStatus.value = 'connected'
+      syncError.value = ''
+    }
+    eventSource.onerror = () => {
+      realtimeStatus.value = 'reconnecting'
+    }
+    pollTimer = window.setInterval(() => void syncFromServer().catch(() => undefined), 30_000)
   } finally {
     loading.value = false
   }
@@ -1016,16 +1818,41 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   eventSource?.close()
   window.clearInterval(pollTimer)
+  window.clearInterval(aiHealthTimer)
   window.clearTimeout(searchTimer)
   document.removeEventListener('click', closeTranslationMenu)
+  document.removeEventListener('click', closeConversationMenu)
   document.removeEventListener('keydown', handleTranslationMenuKeydown)
+  document.removeEventListener('keydown', handleConversationMenuKeydown)
+  document.removeEventListener('keydown', handleActivityDrawerKeydown)
   window.removeEventListener('blur', closeTranslationMenu)
+  window.removeEventListener('blur', closeConversationMenu)
 })
 </script>
 
 <template>
-  <div class="inbox-layout inbox-v2" :class="{ 'has-selection': selected }">
+  <div
+    class="inbox-layout inbox-v2"
+    :class="{ 'has-selection': selected, 'details-open': showDetails }"
+  >
     <section class="conversation-column">
+      <header class="conversation-panel-header">
+        <div>
+          <p>Customer Operations</p>
+          <h2>{{ t('inbox') }}</h2>
+        </div>
+        <button
+          type="button"
+          class="icon-button inbox-notification"
+          :class="{ active: queueView === 'unread' }"
+          :title="t('unread')"
+          @click="queueView = 'unread'"
+        >
+          <Bell :size="17" />
+          <span v-if="stats.unread">{{ stats.unread }}</span>
+        </button>
+      </header>
+
       <div class="queue-tabs" aria-label="Inbox views">
         <button
           v-for="tab in queueTabs"
@@ -1060,8 +1887,8 @@ onBeforeUnmount(() => {
 
       <div v-if="showFilters" class="inbox-filters">
         <select v-model="priorityFilter" :aria-label="t('priority')">
-          <option value="">{{ locale === 'zh-TW' ? '所有優先級' : '所有优先级' }}</option>
-          <option v-for="(label, value) in priorityLabel" :key="value" :value="value">{{ label }}</option>
+          <option value="">{{ locale === 'zh-TW' ? '所有客戶等級' : '所有客户等级' }}</option>
+          <option v-for="option in customerTierOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
         <select v-model="teamFilter" :aria-label="t('team')">
           <option value="">{{ locale === 'zh-TW' ? '所有團隊' : '所有团队' }}</option>
@@ -1078,7 +1905,7 @@ onBeforeUnmount(() => {
         </select>
       </div>
 
-      <div ref="conversationList" class="conversation-list">
+      <div ref="conversationList" class="conversation-list" @scroll.passive="closeConversationMenu">
         <div v-if="loading" class="loading-state compact-state">{{ locale === 'zh-TW' ? '正在載入會話' : '正在加载会话' }}</div>
         <button
           v-for="conversation in conversations"
@@ -1087,11 +1914,11 @@ onBeforeUnmount(() => {
           class="conversation-item"
           :class="{ selected: selected?.id === conversation.id, unread: conversation.unread_count > 0 }"
           @click="selectConversation(conversation.id)"
+          @contextmenu.prevent.stop="openConversationMenu($event, conversation)"
         >
-          <div class="contact-avatar" :class="{ urgent: conversation.priority === 'urgent' }">
-            {{ conversation.contact.display_name.slice(0, 1).toUpperCase() }}
+          <ContactAvatar :contact="conversation.contact" class="contact-avatar" :class="{ urgent: conversation.priority === 'urgent' }">
             <span v-if="conversation.ai_enabled" class="avatar-ai"><Sparkles :size="9" /></span>
-          </div>
+          </ContactAvatar>
           <div class="conversation-preview">
             <div class="conversation-name-row">
               <strong>{{ conversation.contact.display_name }}</strong>
@@ -1112,6 +1939,37 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <div
+        v-if="conversationMenu"
+        class="conversation-context-menu"
+        role="menu"
+        :style="{ left: `${conversationMenu.x}px`, top: `${conversationMenu.y}px` }"
+        @click.stop
+      >
+        <p class="conversation-context-heading">
+          {{ locale === 'zh-TW' ? '變更狀態' : '更改状态' }}
+        </p>
+        <button
+          v-for="option in conversationStatusOptions"
+          :key="option.value"
+          type="button"
+          role="menuitemradio"
+          class="conversation-status-option"
+          :class="{ active: conversationMenu.conversation.status === option.value }"
+          :aria-checked="conversationMenu.conversation.status === option.value"
+          @click="updateConversationStatusFromMenu(option.value)"
+        >
+          <span class="conversation-status-dot" :class="option.value" />
+          <span>{{ option.label }}</span>
+          <Check v-if="conversationMenu.conversation.status === option.value" class="conversation-status-check" :size="15" />
+        </button>
+        <div class="conversation-context-divider" />
+        <button type="button" class="danger" role="menuitem" @click="archiveConversationFromMenu">
+          <Trash2 :size="15" />
+          <span>{{ locale === 'zh-TW' ? '刪除對話' : '删除对话' }}</span>
+        </button>
+      </div>
+
       <footer class="conversation-pagination">
         <span>{{ pageDescription }}</span>
         <div>
@@ -1124,133 +1982,268 @@ onBeforeUnmount(() => {
     <section v-if="selected" class="chat-column">
       <header class="chat-header">
         <div class="chat-contact-heading">
-          <button class="icon-button mobile-back" title="返回會話列表" @click="selected = null"><ArrowLeft :size="19" /></button>
-          <div class="contact-avatar">{{ selected.contact.display_name.slice(0, 1).toUpperCase() }}</div>
+          <button class="icon-button mobile-back" title="返回會話列表" @click="selected = null; showDetails = false; showActivityDrawer = false"><ArrowLeft :size="19" /></button>
+          <ContactAvatar :contact="selected.contact" class="contact-avatar" eager />
           <div>
-            <h2>{{ selected.contact.display_name }}</h2>
-            <span>{{ selected.contact.phone }} · {{ selected.assigned_team || t('unassignedValue') }}</span>
+            <div class="chat-contact-title">
+              <h2>{{ selected.contact.display_name }}</h2>
+              <span class="channel-presence" :class="{ online: session.integration.whatsapp }">
+                <i />WhatsApp
+              </span>
+            </div>
+            <span>{{ selected.subject || selected.contact.phone }} · {{ selected.assigned_team || t('unassignedValue') }}</span>
           </div>
         </div>
         <div class="chat-header-actions">
+          <span :class="['gpt-connection', `health-${aiHealthTone}`]" :title="aiHealthTitle">
+            <Bot :size="14" />{{ aiHealthLabel }}
+          </span>
+          <span :class="['realtime-state', realtimeStatus]" :title="syncError || realtimeLabel">
+            <i />{{ realtimeLabel }}
+          </span>
           <button v-if="!selected.assigned_user_id" class="claim-button" @click="updateConversation({ assigned_user_id: session.user.id, ai_enabled: false })">
             <UserRoundCheck :size="15" />{{ locale === 'zh-TW' ? '接手' : '接手' }}
           </button>
           <span :class="['status-badge', selected.status]">{{ statusLabel[selected.status] }}</span>
+          <button
+            type="button"
+            class="icon-button detail-toggle"
+            :title="locale === 'zh-TW' ? '開啟會話資訊' : '打开会话信息'"
+            @click="showDetails = true"
+          >
+            <PanelRight :size="17" />
+          </button>
         </div>
       </header>
 
-      <div ref="thread" class="message-thread" @scroll.passive="closeTranslationMenu">
-        <div class="thread-date"><span>{{ locale === 'zh-TW' ? '目前會話' : '当前会话' }}</span></div>
-        <template v-for="message in selectedMessages" :key="message.id">
-          <article
-            :class="['message-row', message.sender_type, { 'internal-message': message.direction === 'internal' }]"
-            :aria-label="message.sender_type === 'ai' ? 'AI回答' : undefined"
-          >
-            <div v-if="message.sender_type !== 'customer'" class="message-sender-icon">
-              <StickyNote v-if="message.direction === 'internal'" :size="15" />
-              <Bot v-else-if="message.sender_type === 'ai'" :size="15" />
-              <CircleUserRound v-else :size="15" />
+      <div ref="thread" class="message-thread grouped-thread" @scroll.passive="handleThreadScroll">
+        <template v-for="day in timelineDays" :key="day.key">
+          <div class="thread-date"><span>{{ day.label }}</span></div>
+          <template v-for="group in day.groups" :key="group.key">
+            <div v-if="group.sessionStarted" class="ai-session-divider">
+              <span>{{ locale === 'zh-TW' ? '新的 AI 對話階段' : '新的 AI 对话阶段' }}</span>
             </div>
-            <div class="message-content">
-              <div class="message-byline">
-                <strong>{{ message.sender_name || (message.sender_type === 'customer' ? selected.contact.display_name : t('agent')) }}</strong>
-                <span v-if="message.sender_type === 'ai'" class="ai-label">AI</span>
-                <span v-if="message.direction === 'internal'" class="note-label">{{ t('internalNote') }}</span>
-                <time>{{ formatMessageTime(message.created_at) }}</time>
-                <span
-                  v-if="message.direction === 'outbound'"
-                  class="delivery-state"
-                  :class="`delivery-${message.delivery_status}`"
-                  :title="deliveryLabel[message.delivery_status] || message.delivery_status"
-                >
-                  <Clock3 v-if="message.delivery_status === 'pending'" :size="13" />
-                  <CircleAlert v-else-if="message.delivery_status === 'failed'" :size="13" />
-                  <CheckCheck
-                    v-else-if="['delivered', 'read', 'played'].includes(message.delivery_status)"
-                    :size="14"
-                  />
-                  <Check v-else :size="13" />
-                  {{ deliveryLabel[message.delivery_status] || message.delivery_status }}
-                </span>
-                <button
-                  v-if="message.direction === 'outbound' && message.delivery_status === 'failed'"
-                  class="delivery-action retry-action"
-                  type="button"
-                  :disabled="deliveryActionId !== null"
-                  :title="locale === 'zh-TW' ? '重新傳送失敗訊息' : '重新发送失败消息'"
-                  @click="retryDelivery(message)"
-                >
-                  <RotateCcw :size="12" :class="{ spin: deliveryActionId === message.id }" />
-                  {{ locale === 'zh-TW' ? '重試' : '重试' }}
-                </button>
-                <button
-                  v-else-if="
-                    message.direction === 'outbound'
-                      && session.integration.whatsapp_provider === 'evolution'
-                      && message.external_id
-                      && ['pending', 'sent'].includes(message.delivery_status)
-                  "
-                  class="delivery-action"
-                  type="button"
-                  :disabled="deliveryActionId !== null"
-                  :title="locale === 'zh-TW' ? '向 WhatsApp 查詢最新狀態' : '向 WhatsApp 查询最新状态'"
-                  @click="reconcileDelivery(message)"
-                >
-                  <RefreshCw :size="12" :class="{ spin: deliveryActionId === message.id }" />
-                  {{ locale === 'zh-TW' ? '更新' : '更新' }}
-                </button>
+            <article
+              :class="[
+                'message-row',
+                group.primary.sender_type,
+                { 'internal-message': group.primary.direction === 'internal' },
+              ]"
+              :aria-label="group.primary.sender_type === 'ai' ? 'AI 回答' : undefined"
+            >
+              <ContactAvatar
+                v-if="group.primary.sender_type === 'customer'"
+                :contact="selected.contact"
+                class="message-contact-avatar"
+              />
+              <div v-if="group.primary.sender_type !== 'customer'" class="message-sender-icon">
+                <StickyNote v-if="group.primary.direction === 'internal'" :size="15" />
+                <Bot v-else-if="group.primary.sender_type === 'ai'" :size="15" />
+                <CircleUserRound v-else :size="15" />
               </div>
-              <div class="message-bubble" @contextmenu.prevent.stop="openTranslationMenu($event, message)">
-                <p>{{ message.body }}</p>
-                <div v-if="message.metadata_json.sources?.length" class="source-row">
-                  <a
-                    v-for="(source, sourceIndex) in message.metadata_json.sources"
-                    :key="`${source.document_id || source.product_id || sourceIndex}-${sourceIndex}`"
-                    class="source-citation"
-                    :href="source.source_url || source.source"
-                    target="_blank"
-                    rel="noreferrer"
-                    :title="[source.section_path, source.source_updated_at].filter(Boolean).join(' · ')"
+              <div class="message-content">
+                <div class="message-byline">
+                  <strong>{{ group.primary.sender_name || (group.primary.sender_type === 'customer' ? selected.contact.display_name : t('agent')) }}</strong>
+                  <span v-if="group.primary.sender_type === 'ai'" class="ai-label">AI</span>
+                  <span v-if="group.primary.sender_type === 'ai' && group.sources.length" class="ai-source-count">
+                    {{ group.sources.length }} {{ locale === 'zh-TW' ? '個參考來源' : '个参考来源' }}
+                  </span>
+                  <span v-if="group.primary.direction === 'internal'" class="note-label">{{ t('internalNote') }}</span>
+                  <time
+                    :datetime="group.primary.created_at"
+                    :title="formatFullMessageTime(group.primary.created_at)"
+                  >{{ formatMessageTime(group.primary.created_at) }}</time>
+                  <span
+                    v-if="group.primary.direction === 'outbound'"
+                    class="delivery-state"
+                    :class="`delivery-${group.primary.delivery_status}`"
+                    :title="deliveryLabel[group.primary.delivery_status] || group.primary.delivery_status"
                   >
-                    <BookOpenText :size="12" />
-                    <span>[{{ sourceIndex + 1 }}] {{ source.title }}</span>
-                    <small v-if="source.section_path">{{ source.section_path }}</small>
-                  </a>
+                    <Clock3 v-if="group.primary.delivery_status === 'pending'" :size="13" />
+                    <CircleAlert v-else-if="group.primary.delivery_status === 'failed'" :size="13" />
+                    <CheckCheck
+                      v-else-if="['delivered', 'read', 'played'].includes(group.primary.delivery_status)"
+                      :size="14"
+                    />
+                    <Check v-else :size="13" />
+                    {{ deliveryLabel[group.primary.delivery_status] || group.primary.delivery_status }}
+                  </span>
+                  <button
+                    v-if="group.primary.direction === 'outbound' && group.primary.delivery_status === 'failed'"
+                    class="delivery-action retry-action"
+                    type="button"
+                    :disabled="deliveryActionId !== null"
+                    :title="locale === 'zh-TW' ? '重新傳送失敗訊息' : '重新发送失败消息'"
+                    @click="retryDelivery(group.primary)"
+                  >
+                    <RotateCcw :size="12" :class="{ spin: deliveryActionId === group.primary.id }" />
+                    {{ locale === 'zh-TW' ? '重試' : '重试' }}
+                  </button>
+                  <button
+                    v-else-if="
+                      group.primary.direction === 'outbound'
+                        && session.integration.whatsapp_provider === 'evolution'
+                        && group.primary.external_id
+                        && ['pending', 'sent'].includes(group.primary.delivery_status)
+                    "
+                    class="delivery-action"
+                    type="button"
+                    :disabled="deliveryActionId !== null"
+                    :title="locale === 'zh-TW' ? '向 WhatsApp 查詢傳送狀態' : '向 WhatsApp 查询发送状态'"
+                    @click="reconcileDelivery(group.primary)"
+                  >
+                    <RefreshCw :size="12" :class="{ spin: deliveryActionId === group.primary.id }" />
+                    {{ locale === 'zh-TW' ? '查詢' : '查询' }}
+                  </button>
+                  <button
+                    v-if="replyGroupNeedsTranslation(group)"
+                    type="button"
+                    class="message-inline-action"
+                    @click.stop="openTranslationMenu($event, replyGroupTranslationTarget(group))"
+                  >
+                    <Languages :size="12" />{{ locale === 'zh-TW' ? '翻譯' : '翻译' }}
+                  </button>
+                  <span v-if="group.primary.sender_type === 'ai'" class="ai-review-actions">
+                    <button
+                      type="button"
+                      :title="locale === 'zh-TW' ? '複製完整回答' : '复制完整回答'"
+                      @click="copyReplyGroup(group)"
+                    ><Copy :size="12" /></button>
+                    <button
+                      type="button"
+                      :class="{ active: locallyFlaggedReplyGroups.has(group.key) }"
+                      :title="locale === 'zh-TW' ? '僅在目前頁面標記待覆核' : '仅在当前页面标记待复核'"
+                      @click="toggleLocalReplyFlag(group)"
+                    ><Flag :size="12" /></button>
+                  </span>
                 </div>
-                <div v-if="message.metadata_json.action_failure_reason" class="message-action-error">
-                  <CircleAlert :size="13" />
-                  <span>{{ message.metadata_json.action_failure_reason }}</span>
-                  <code v-if="message.metadata_json.action_error_code">{{ message.metadata_json.action_error_code }}</code>
+                <div class="message-bubble grouped-reply-bubble">
+                  <div
+                    :class="[
+                      'reply-group-content',
+                      {
+                        collapsible: shouldCollapseReplyGroup(group),
+                        collapsed: shouldCollapseReplyGroup(group) && !isReplyGroupExpanded(group),
+                      },
+                    ]"
+                  >
+                    <div
+                      v-for="(part, partIndex) in group.parts"
+                      :key="part.id"
+                      class="reply-part"
+                      @contextmenu.prevent.stop="openTranslationMenu($event, part)"
+                    >
+                      <span v-if="group.parts.length > 1" class="reply-part-label">
+                        {{ locale === 'zh-TW' ? '第' : '第' }} {{ part.metadata_json.part_index || partIndex + 1 }} / {{ part.metadata_json.part_count || group.parts.length }} {{ locale === 'zh-TW' ? '段' : '段' }}
+                      </span>
+                      <MessageBody :body="displayedMessageBody(part)" />
+                      <div v-if="part.metadata_json.awaiting_input" class="message-follow-up-state">
+                        <MessageCirclePlus :size="13" />
+                        <span>{{ locale === 'zh-TW' ? '等待客戶補充：' : '等待客户补充：' }}{{ awaitingInputDescription(part.metadata_json.awaiting_input) }}</span>
+                      </div>
+                      <div v-if="part.metadata_json.action_failure_reason" class="message-action-error">
+                        <CircleAlert :size="13" />
+                        <span>{{ part.metadata_json.action_failure_reason }}</span>
+                        <code v-if="part.metadata_json.action_error_code">{{ part.metadata_json.action_error_code }}</code>
+                      </div>
+                      <div
+                        v-if="translatingMessageId === part.id || translations[part.id] || translationErrors[part.id]"
+                        :class="['message-translation', { error: translationErrors[part.id] }]"
+                      >
+                        <div class="translation-heading">
+                          <Languages :size="13" />
+                          <strong>{{ locale === 'zh-TW' ? '中文翻譯' : '中文翻译' }}</strong>
+                          <span>{{ locale === 'zh-TW' ? '僅目前頁面顯示' : '仅当前页面显示' }}</span>
+                        </div>
+                        <p v-if="translatingMessageId === part.id" class="translation-loading"><RefreshCw :size="13" class="spin" />{{ locale === 'zh-TW' ? '正在翻譯…' : '正在翻译…' }}</p>
+                        <p v-else-if="translationErrors[part.id]">{{ translationErrors[part.id] }}</p>
+                        <MessageBody v-else :body="translations[part.id] || ''" />
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    v-if="shouldCollapseReplyGroup(group)"
+                    type="button"
+                    class="reply-expand-button"
+                    :aria-expanded="isReplyGroupExpanded(group)"
+                    @click="toggleReplyGroup(group)"
+                  >
+                    <ChevronUp v-if="isReplyGroupExpanded(group)" :size="14" />
+                    <ChevronDown v-else :size="14" />
+                    {{ isReplyGroupExpanded(group)
+                      ? (locale === 'zh-TW' ? '收起長回答' : '收起长回答')
+                      : (locale === 'zh-TW' ? '展開完整回答' : '展开完整回答') }}
+                  </button>
+                  <div v-if="group.sources.length" class="source-row grouped-sources">
+                    <template
+                      v-for="(source, sourceIndex) in group.sources"
+                      :key="`${source.document_id || source.product_id || sourceIndex}-${sourceIndex}`"
+                    >
+                      <a
+                        v-if="sourceHref(source)"
+                        class="source-citation"
+                        :href="sourceHref(source) || undefined"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        :aria-label="`${locale === 'zh-TW' ? '開啟來源' : '打开来源'}：${source.title}`"
+                        :title="[locale === 'zh-TW' ? '參考來源' : '参考来源', source.section_path, source.source_updated_at].filter(Boolean).join(' · ')"
+                      >
+                        <BookOpenText :size="12" />
+                        <span>[{{ sourceIndex + 1 }}] {{ source.title }}</span>
+                        <small v-if="source.section_path">{{ source.section_path }}</small>
+                      </a>
+                      <span
+                        v-else
+                        class="source-citation unavailable"
+                        :title="locale === 'zh-TW' ? '此來源沒有可開啟的網址' : '此来源没有可打开的网址'"
+                      >
+                        <BookOpenText :size="12" />
+                        <span>[{{ sourceIndex + 1 }}] {{ source.title }}</span>
+                        <small v-if="source.section_path">{{ source.section_path }}</small>
+                      </span>
+                    </template>
+                  </div>
+                  <p v-if="locallyFlaggedReplyGroups.has(group.key)" class="local-review-note">
+                    <Flag :size="12" />{{ locale === 'zh-TW' ? '目前頁面已標記待覆核；尚未提交伺服器' : '当前页面已标记待复核；尚未提交服务器' }}
+                  </p>
                 </div>
               </div>
-              <div
-                v-if="translatingMessageId === message.id || translations[message.id] || translationErrors[message.id]"
-                :class="['message-translation', { error: translationErrors[message.id] }]"
-              >
-                <div class="translation-heading">
-                  <Languages :size="13" />
-                  <strong>繁體翻譯</strong>
-                  <span>僅目前頁面顯示</span>
-                </div>
-                <p v-if="translatingMessageId === message.id" class="translation-loading"><RefreshCw :size="13" class="spin" />正在翻譯…</p>
-                <p v-else-if="translationErrors[message.id]">{{ translationErrors[message.id] }}</p>
-                <p v-else>{{ translations[message.id] }}</p>
-              </div>
-            </div>
-          </article>
+            </article>
+          </template>
         </template>
+        <button v-if="unseenMessageCount" type="button" class="new-message-jump" @click="scrollToLatest">
+          <ChevronDown :size="15" />{{ unseenMessageCount }} {{ locale === 'zh-TW' ? '則新訊息' : '条新消息' }}
+        </button>
+      </div>
+
+      <div v-if="pendingFollowUp && selected.ai_enabled" class="follow-up-banner">
+        <MessageCirclePlus :size="17" />
+        <span>
+          <strong>{{ locale === 'zh-TW' ? 'AI 正在等待客戶補充' : 'AI 正在等待客户补充' }}</strong>
+          <small>{{ awaitingInputDescription() }}</small>
+          <small v-if="pendingFollowUp.context">{{ pendingFollowUp.context }}</small>
+        </span>
       </div>
 
       <div v-if="!selected.ai_enabled" class="handoff-banner">
         <UserRoundCheck :size="17" />
         <span>{{ locale === 'zh-TW' ? 'AI 已暫停，目前由人工客服處理' : 'AI 已暂停，当前由人工客服处理' }}</span>
+        <small v-if="handoffReason" class="handoff-reason">{{ locale === 'zh-TW' ? '原因：' : '原因：' }}{{ handoffReasonLabel(handoffReason) }}</small>
         <button @click="updateConversation({ ai_enabled: true })">{{ t('restoreAi') }}</button>
       </div>
 
       <div v-if="visibleActions.length" class="conversation-action-panel">
         <article v-for="item in visibleActions" :key="item.id" :class="item.status">
           <div class="action-state-icon"><CircleAlert v-if="item.status === 'failed'" :size="16" /><ShieldAlert v-else :size="16" /></div>
-          <div><strong>{{ actionTitle(item) }}</strong><span>{{ item.failure_reason || item.confirmation_reason || item.purpose }}</span><small>{{ item.error_code || `${item.requested_by_type} · ${item.risk_level}` }}</small></div>
+          <div><strong>{{ actionTitle(item) }}</strong><span>{{ actionDescription(item) }}</span><small>{{ actionMetadata(item) }}</small></div>
+          <button
+            v-if="item.status === 'failed'"
+            type="button"
+            class="action-dismiss"
+            :aria-label="locale === 'zh-TW' ? '關閉錯誤提示' : '关闭错误提示'"
+            :title="locale === 'zh-TW' ? '關閉錯誤提示' : '关闭错误提示'"
+            @click="dismissConversationAction(item.id)"
+          ><X :size="14" /></button>
           <div v-if="item.status === 'pending_confirmation'" class="action-confirm-controls">
             <button
               v-if="item.requires_identity_verification && !canConfirmAction(item)"
@@ -1310,17 +2303,43 @@ onBeforeUnmount(() => {
             <button class="send-button" type="submit" :disabled="sending || !messageBody.trim()" :title="composerMode === 'note' ? t('addNote') : t('send')">
               <StickyNote v-if="composerMode === 'note'" :size="18" />
               <Send v-else :size="18" />
+              <span>{{ sending ? (locale === 'zh-TW' ? '傳送中' : '发送中') : (composerMode === 'note' ? t('addNote') : t('send')) }}</span>
             </button>
           </div>
         </form>
-        <p v-if="errorMessage" class="composer-error">{{ errorMessage }}</p>
+        <p v-if="activeConversationNotice" :class="['conversation-notice', activeConversationNotice.tone]">
+          {{ activeConversationNotice.text }}
+        </p>
+        <p v-if="errorMessage && activeConversationNotice?.text !== errorMessage" class="composer-error">{{ errorMessage }}</p>
       </section>
     </section>
 
     <aside v-if="selected" class="detail-column">
+      <header class="detail-panel-header">
+        <h2>{{ locale === 'zh-TW' ? '會話資訊' : '会话信息' }}</h2>
+        <div class="detail-header-actions">
+          <button
+            type="button"
+            class="icon-button activity-trigger"
+            :title="locale === 'zh-TW' ? '最近活動' : '最近活动'"
+            aria-label="查看最近活动"
+            @click="openActivityDrawer"
+          >
+            <History :size="17" />
+          </button>
+          <button
+            type="button"
+            class="icon-button detail-close"
+            :title="locale === 'zh-TW' ? '收起會話資訊' : '收起会话信息'"
+            @click="showDetails = false"
+          >
+            <X :size="17" />
+          </button>
+        </div>
+      </header>
       <section class="detail-section customer-profile compact-profile">
         <div class="profile-heading">
-          <div class="profile-avatar">{{ selected.contact.display_name.slice(0, 1).toUpperCase() }}</div>
+          <ContactAvatar :contact="selected.contact" class="profile-avatar" eager />
           <div><h3>{{ selected.contact.display_name }}</h3><p>{{ selected.contact.phone }}</p></div>
         </div>
         <label class="field-row stacked profile-name-field">
@@ -1337,18 +2356,9 @@ onBeforeUnmount(() => {
           <input type="checkbox" :checked="selected.ai_enabled" @change="updateConversation({ ai_enabled: ($event.target as HTMLInputElement).checked })" />
         </label>
         <label class="field-row">
-          <span>{{ t('status') }}</span>
-          <select :value="selected.status" @change="updateConversation({ status: ($event.target as HTMLSelectElement).value })">
-            <option value="open">{{ t('open') }}</option>
-            <option value="pending">{{ t('pending') }}</option>
-            <option value="solved">{{ t('solved') }}</option>
-            <option value="blocked">{{ locale === 'zh-TW' ? '已封鎖' : '已阻止' }}</option>
-          </select>
-        </label>
-        <label class="field-row">
           <span>{{ t('priority') }}</span>
-          <select :value="selected.priority" @change="updateConversation({ priority: ($event.target as HTMLSelectElement).value })">
-            <option v-for="(label, value) in priorityLabel" :key="value" :value="value">{{ label }}</option>
+          <select :value="customerTierPriority(selected.priority)" @change="updateConversation({ priority: ($event.target as HTMLSelectElement).value })">
+            <option v-for="option in customerTierOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
           </select>
         </label>
       </section>
@@ -1447,21 +2457,79 @@ onBeforeUnmount(() => {
         <h4>{{ t('serviceWindow') }}</h4>
         <div><Clock3 :size="17" /><span>{{ t('remaining') }} {{ serviceWindow }}</span></div>
         <div v-if="selected.priority === 'high' || selected.priority === 'urgent'" class="risk-line">
-          <ShieldAlert :size="17" /><span>{{ priorityLabel[selected.priority] }}{{ locale === 'zh-TW' ? '優先級' : '优先级' }}</span>
+          <ShieldAlert :size="17" /><span>{{ priorityLabel[selected.priority] }}</span>
         </div>
       </section>
 
-      <section class="detail-section activity-section">
-        <h4><Activity :size="13" />{{ t('activity') }}</h4>
-        <div class="activity-list">
-          <div v-for="item in activity" :key="item.id">
-            <span class="activity-dot" />
-            <p><strong>{{ item.user_name || 'RelayDesk' }}</strong>{{ activityText(item) }}</p>
-            <time>{{ formatActivityTime(item.created_at) }}</time>
-          </div>
-          <p v-if="!activity.length" class="activity-empty">{{ locale === 'zh-TW' ? '尚無活動記錄' : '暂无活动记录' }}</p>
+    </aside>
+
+    <button
+      v-if="selected && showDetails"
+      type="button"
+      class="detail-panel-backdrop"
+      :aria-label="locale === 'zh-TW' ? '收起會話資訊' : '收起会话信息'"
+      @click="showDetails = false"
+    />
+
+    <button
+      v-if="selected && showActivityDrawer"
+      type="button"
+      class="activity-drawer-backdrop"
+      aria-label="关闭最近活动"
+      @click="closeActivityDrawer"
+    />
+
+    <aside
+      v-if="selected && showActivityDrawer"
+      class="activity-drawer"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="activity-drawer-title"
+    >
+      <header class="activity-drawer-header">
+        <div>
+          <h2 id="activity-drawer-title">{{ locale === 'zh-TW' ? '最近活動' : '最近活动' }}</h2>
+          <p>{{ selected.contact.display_name }} · #{{ selected.id }}</p>
         </div>
-      </section>
+        <button
+          type="button"
+          class="icon-button"
+          :title="locale === 'zh-TW' ? '關閉最近活動' : '关闭最近活动'"
+          :aria-label="locale === 'zh-TW' ? '關閉最近活動' : '关闭最近活动'"
+          @click="closeActivityDrawer"
+        >
+          <X :size="18" />
+        </button>
+      </header>
+
+      <div class="activity-drawer-content">
+        <div v-if="activityLoading" class="activity-skeleton" aria-label="正在載入活動記錄">
+          <div v-for="index in 5" :key="index"><span /><p><b /><i /></p></div>
+        </div>
+
+        <div v-else-if="activityError" class="activity-drawer-state error">
+          <CircleAlert :size="24" />
+          <strong>{{ locale === 'zh-TW' ? '活動記錄載入失敗' : '活动记录加载失败' }}</strong>
+          <p>{{ activityError }}</p>
+          <button type="button" @click="reloadActivity"><RefreshCw :size="14" />{{ locale === 'zh-TW' ? '重新載入' : '重新加载' }}</button>
+        </div>
+
+        <div v-else-if="!activity.length" class="activity-drawer-state">
+          <History :size="25" />
+          <strong>{{ locale === 'zh-TW' ? '暫時沒有活動記錄' : '暂时没有活动记录' }}</strong>
+        </div>
+
+        <div v-else class="activity-drawer-list">
+          <article v-for="item in activity" :key="item.id" :class="activityTone(item)">
+            <span class="activity-event-icon"><Activity :size="14" /></span>
+            <div>
+              <strong>{{ activityText(item) }}</strong>
+              <p>{{ item.user_name || 'RelayDesk' }}</p>
+              <time :title="formatActivityTime(item.created_at)">{{ formatRelativeActivityTime(item.created_at) }}</time>
+            </div>
+          </article>
+        </div>
+      </div>
     </aside>
 
     <section v-if="!selected && !loading" class="inbox-empty-main">
@@ -1578,13 +2646,13 @@ onBeforeUnmount(() => {
         <button
           type="button"
           role="menuitem"
-          :disabled="!messageHasEnglish(translationMenu.message) || translatingMessageId !== null"
+          :disabled="!messageNeedsTranslation(translationMenu.message) || translatingMessageId !== null"
           @click="translateContextMessage"
         >
           <Languages :size="16" />
           <span>
             <strong>{{ translations[translationMenu.message.id] ? '重新翻譯成繁體中文' : '翻譯成繁體中文' }}</strong>
-            <small>{{ messageHasEnglish(translationMenu.message) ? '只在目前頁面顯示' : '此訊息沒有英文內容' }}</small>
+            <small>{{ messageNeedsTranslation(translationMenu.message) ? '只在目前頁面顯示' : '此訊息不是英文回答' }}</small>
           </span>
         </button>
         <button

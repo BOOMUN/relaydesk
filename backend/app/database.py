@@ -137,12 +137,22 @@ def create_database_engine(database_url: str | None = None) -> Engine:
     url = database_url or settings.database_url
     if url.startswith("sqlite"):
         _prepare_sqlite_path(url)
-        sqlite_args = {"check_same_thread": False}
+        sqlite_args = {"check_same_thread": False, "timeout": 10.0}
         db_engine = create_engine(
             url,
             connect_args=sqlite_args,
             pool_pre_ping=False,
         )
+
+        @event.listens_for(db_engine, "connect")
+        def _enable_sqlite_foreign_keys(dbapi_connection, connection_record):
+            del connection_record
+            cursor = dbapi_connection.cursor()
+            try:
+                cursor.execute("PRAGMA foreign_keys = ON")
+                cursor.execute("PRAGMA busy_timeout = 10000")
+            finally:
+                cursor.close()
     else:
         db_engine = create_engine(
             url,
@@ -192,8 +202,21 @@ def _ensure_additive_schema() -> None:
     """
 
     additions: dict[str, dict[str, str]] = {
+        "channel_webhook_events": {
+            "next_attempt_at": "TIMESTAMP NULL",
+            "lease_until": "TIMESTAMP NULL",
+            "lock_token": "VARCHAR(64) NULL",
+            "error_code": "VARCHAR(80) NULL",
+            "max_attempts": "INTEGER NOT NULL DEFAULT 5",
+        },
+        "knowledge_learning_topics": {
+            "reviewed_by_user_id": "INTEGER NULL REFERENCES users(id) ON DELETE SET NULL",
+            "reviewed_at": "TIMESTAMP NULL",
+            "rejection_reason": "TEXT NULL",
+        },
         "conversations": {
             "channel_account_id": "INTEGER NULL REFERENCES channel_accounts(id) ON DELETE SET NULL",
+            "archived_at": "TIMESTAMP NULL",
         },
         "messages": {
             "channel_account_id": "INTEGER NULL REFERENCES channel_accounts(id) ON DELETE SET NULL",
@@ -209,6 +232,9 @@ def _ensure_additive_schema() -> None:
             "source_updated_at": "TIMESTAMP NULL",
             "token_count": "INTEGER NOT NULL DEFAULT 0",
             "metadata_json": "JSON NOT NULL DEFAULT '{}'",
+        },
+        "knowledge_sources": {
+            "processed_pages": "INTEGER NOT NULL DEFAULT 0",
         },
         "agent_profile_versions": {
             "order_intake_enabled": "BOOLEAN NOT NULL DEFAULT TRUE",
@@ -238,8 +264,12 @@ def _ensure_additive_schema() -> None:
     # Index creation is separate because SQLite cannot add an indexed column
     # and PostgreSQL cannot express IF NOT EXISTS inside ADD COLUMN.
     index_statements = (
+        "CREATE INDEX IF NOT EXISTS ix_channel_webhook_event_retry "
+        "ON channel_webhook_events (status, next_attempt_at, id)",
         "CREATE INDEX IF NOT EXISTS ix_conversations_channel_account_id "
         "ON conversations (channel_account_id)",
+        "CREATE INDEX IF NOT EXISTS ix_conversation_tenant_archived_updated "
+        "ON conversations (tenant_id, archived_at, updated_at)",
         "CREATE INDEX IF NOT EXISTS ix_messages_channel_account_id "
         "ON messages (channel_account_id)",
         "CREATE INDEX IF NOT EXISTS ix_messages_provider ON messages (provider)",
@@ -249,6 +279,8 @@ def _ensure_additive_schema() -> None:
     with engine.begin() as connection:
         for statement in index_statements:
             connection.execute(text(statement))
+        from .services.learning_migration import quarantine_unreviewed_learning
+        quarantine_unreviewed_learning(connection)
 
 
 def _assert_postgres_embedding_index() -> None:

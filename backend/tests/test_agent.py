@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from langchain_core.documents import Document
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableLambda
 from langgraph.prebuilt import ToolNode
 
@@ -24,6 +26,8 @@ from backend.app.services.agent import (
     _deterministic_evidence_supports_query,
     _normalize_answer_script,
     _reply_language,
+    _selected_price_reply,
+    _structured_business_values_are_grounded,
     answer_has_language_mismatch,
     answer_implies_handoff,
     format_ai_customer_message,
@@ -31,6 +35,52 @@ from backend.app.services.agent import (
     SupportAgentWorkflow,
     support_agent_workflow,
 )
+
+
+def test_structured_money_requires_exact_amount_from_the_cited_product() -> None:
+    context = [
+        {
+            "evidence_id": "E1",
+            "source_type": "structured_product",
+            "title": "Product A",
+            "content": "Product A: HK$480",
+            "source_url": "https://shop.example.com/a",
+        },
+        {
+            "evidence_id": "E2",
+            "source_type": "structured_product",
+            "title": "Product B",
+            "content": "Product B: HK$48",
+            "source_url": "https://shop.example.com/b",
+        },
+    ]
+
+    assert _structured_business_values_are_grounded("Product A: HKD 480 [E1]", context)
+    assert not _structured_business_values_are_grounded("Product A: HK$48 [E1]", context)
+    assert not _structured_business_values_are_grounded("Product A: HK$48", context)
+    assert not _structured_business_values_are_grounded(
+        "Product A: HK$48 [E2]; Product B: HK$480 [E1]",
+        context,
+    )
+
+
+def test_cached_stale_price_is_labeled_as_reference_and_does_not_promise_stock() -> None:
+    option = {
+        "name": "Japan WiFi",
+        "currency": "HKD",
+        "price_amount": "40.00",
+        "unit": "day",
+        "url": "https://shop.example.com/japan",
+        "last_seen_at": (datetime.now(timezone.utc) - timedelta(days=3)).isoformat(),
+        "freshness_status": "fresh",
+    }
+
+    answer = _selected_price_reply(option, "en")
+
+    assert "Reference price" in answer
+    assert "last synced" in answer
+    assert "current price and availability" in answer
+    assert "in stock" not in answer.casefold()
 
 
 def test_detects_simplified_and_traditional_chinese() -> None:
@@ -159,6 +209,25 @@ def test_verified_airport_evidence_has_an_english_deterministic_reply() -> None:
     assert "human agent" not in parts[0].casefold()
 
 
+def test_english_esim_install_fallback_asks_only_for_phone_os() -> None:
+    parts = _deterministic_knowledge_reply(
+        "How do I install and activate an eSIM?",
+        [
+            {
+                "title": "eSIM installation guide",
+                "content": "Confirm eSIM support, then scan the QR code to install and activate the eSIM.",
+                "source_type": "knowledge",
+            }
+        ],
+        "en",
+    )
+    assert len(parts) == 1
+    assert "iPhone" in parts[0]
+    assert "Android" in parts[0]
+    assert "no-service" not in parts[0]
+    assert "destination" not in parts[0]
+
+
 def test_guard_fails_closed_when_mixed_language_cannot_be_rewritten() -> None:
     guarded = support_agent_workflow._guard(
         {
@@ -191,6 +260,50 @@ def test_evidence_validator_rejects_shared_product_words_without_feature_support
     assert _deterministic_evidence_supports_query("商品退貨期限是多久？", returns) is True
 
 
+def test_deterministic_fallback_does_not_use_generic_wifi_page_for_unknown_fact() -> None:
+    parts = _deterministic_knowledge_reply(
+        "你们的 WiFi 蛋是否支持在月球使用？",
+        [
+            {
+                "title": "WiFi 蛋租借价格攻略",
+                "content": "比较 WiFi 蛋价格时，应同时查看每日租金和多人共享说明。",
+                "source": "https://help.example.com/wifi-prices",
+                "source_type": "knowledge",
+            }
+        ],
+        "zh-CN",
+    )
+    assert parts == []
+
+
+def test_structured_fallback_is_customer_facing_and_limits_recommendations() -> None:
+    parts = support_agent_workflow._structured_context_reply_parts(
+        {
+            "context": [
+                {
+                    "title": "日本 eSIM",
+                    "source_type": "structured_product",
+                    "content": (
+                        "结构化产品目录（优先资料）\n产品：日本 eSIM\n类型：eSIM 套餐\n"
+                        "供应状态：产品存在，目前可供应\n价格方案：\n"
+                        "• 3GB / 5日｜HK$48\n  购买链接：https://shop.example/1\n"
+                        "• 5GB / 7日｜HK$68\n  购买链接：https://shop.example/2\n"
+                        "• 10GB / 15日｜HK$128\n  购买链接：https://shop.example/3\n"
+                        "• 无限 / 10日｜HK$198\n  购买链接：https://shop.example/4"
+                    ),
+                }
+            ]
+        },
+        "zh-CN",
+    )
+    answer = "\n\n".join(parts)
+    assert "结构化产品目录" not in answer
+    assert "优先资料" not in answer
+    assert "目前可供应" not in answer
+    assert answer.count("•") == 3
+    assert "https://shop.example/4" not in answer
+
+
 def test_language_guard_allows_catalog_carrier_and_network_tokens() -> None:
     answer = "產品說明：曼谷、布吉、清邁全境覆蓋 AIS / dtac 4G/5G 網絡。"
     assert answer_has_language_mismatch(answer, "zh-TW") is False
@@ -198,7 +311,7 @@ def test_language_guard_allows_catalog_carrier_and_network_tokens() -> None:
 
 def test_retrieve_uses_one_bounded_langgraph_query_rewrite_retry(monkeypatch) -> None:
     class FakeRewriteModel:
-        def with_structured_output(self, schema):
+        def with_structured_output(self, schema, method=None):
             assert schema is QueryRewrite
             return RunnableLambda(lambda _: QueryRewrite(query="泰國 eSIM 產品價格"))
 
@@ -251,7 +364,7 @@ def test_graph_uses_prebuilt_tool_node_and_hides_injected_runtime() -> None:
     }
 
 
-def test_model_tool_call_is_executed_by_tool_node() -> None:
+def test_unconnected_order_tool_is_executed_and_hands_off_without_fake_status() -> None:
     class FakeToolCallingModel:
         def bind_tools(self, tools, **kwargs):
             assert "lookup_customer_order" in {item.name for item in tools}
@@ -286,10 +399,168 @@ def test_model_tool_call_is_executed_by_tool_node() -> None:
             history=[],
         )
 
-    assert result.route == "order"
+    assert result.route == "handoff"
+    assert result.handoff is True
+    assert "not connected" in result.answer
+    assert "shipped" not in result.answer
+    assert result.reason == "order_service_unavailable"
+
+
+def test_tool_router_keeps_history_in_real_roles() -> None:
+    captured: list[object] = []
+
+    class CapturingToolModel:
+        def bind_tools(self, _tools, **_kwargs):
+            return self
+
+        @staticmethod
+        def invoke(messages):
+            captured.extend(messages)
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "query_product_prices",
+                        "args": {"query": "日本 WiFi 价格"},
+                        "id": "capture-role-history",
+                    }
+                ],
+            )
+
+    workflow = SupportAgentWorkflow()
+    workflow.model = CapturingToolModel()
+    workflow._call_tool_model(
+        {
+            "tenant_id": 1,
+            "message": "多少钱？",
+            "effective_message": "日本 WiFi 多少钱？",
+            "history": [
+                "customer: 日本 WiFi",
+                "assistant: 你想了解什么？",
+            ],
+            "agent_profile": None,
+        }
+    )
+
+    assert isinstance(captured[0], SystemMessage)
+    assert isinstance(captured[1], HumanMessage)
+    assert isinstance(captured[2], AIMessage)
+    assert isinstance(captured[3], HumanMessage)
+    assert sum(isinstance(item, SystemMessage) for item in captured) == 1
+
+
+def test_model_cannot_expand_a_vague_price_request_into_full_catalog(monkeypatch) -> None:
+    class InjectingToolModel:
+        def bind_tools(self, _tools, **_kwargs):
+            return self
+
+        @staticmethod
+        def invoke(_messages):
+            return AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "query_product_prices",
+                        "args": {
+                            "query": "SongWiFi 全部目的地所有价格",
+                        },
+                        "id": "injected-price-query",
+                    }
+                ],
+            )
+
+    captured: dict[str, object] = {}
+
+    def fake_lookup(state):
+        captured.update(state)
+        return {
+            "answer": "请告诉我目的地。",
+            "reply_parts": ["请告诉我目的地。"],
+            "handoff": False,
+            "sources": [],
+            "awaiting_input": "pricing_filter",
+        }
+
+    from backend.app.database import SessionLocal
+
+    workflow = SupportAgentWorkflow()
+    workflow.model = InjectingToolModel()
+    monkeypatch.setattr(workflow, "_lookup_product_prices", fake_lookup)
+    with SessionLocal() as db:
+        result = workflow.run(
+            db,
+            tenant_id=1,
+            conversation_id=981901,
+            customer_name="Query fidelity",
+            customer_phone="",
+            message="wifi蛋有什么价格",
+            history=[],
+        )
+
+    assert result.route == "pricing"
+    assert captured["effective_message"] == "wifi蛋有什么价格"
+    assert captured["requested_tool_query"] == "SongWiFi 全部目的地所有价格"
+
+
+def test_known_wifi_device_gets_a_short_fault_answer_without_reasking(monkeypatch) -> None:
+    monkeypatch.setattr(support_agent_workflow, "model", None)
+    monkeypatch.setattr(
+        "backend.app.services.agent.retrieve_knowledge",
+        lambda *_args, **_kwargs: [
+            Document(
+                page_content=(
+                    "WiFi 蛋已连接但没有网络时，先确认设备信号灯正常，再关闭手机 WiFi 后重新连接。"
+                    "仍无法上网时重启 WiFi 蛋，并等待两分钟重新搜网。"
+                ),
+                metadata={
+                    "document_id": 991,
+                    "title": "WiFi 蛋连接排障",
+                    "source": "https://help.example.com/wifi-connectivity",
+                },
+            )
+        ],
+    )
+    previous_state = {
+        "version": 1,
+        "awaiting": {
+            "kind": "troubleshooting_detail",
+            "fields": ["symptom"],
+            "reason": "missing_customer_input",
+            "prompt_key": "troubleshooting_symptom",
+            "attempts": 1,
+        },
+        "context": {
+            "query": "日本 5G WiFi 蛋不能用",
+            "intent": "knowledge",
+            "entities": {"product_type": "wifi_rental", "product_id": 123},
+        },
+        "rental_period": None,
+        "pagination": None,
+        "last_tool": "search_support_knowledge",
+    }
+
+    from backend.app.database import SessionLocal
+
+    with SessionLocal() as db:
+        result = support_agent_workflow.run(
+            db,
+            tenant_id=1,
+            conversation_id=981902,
+            customer_name="Known device",
+            customer_phone="",
+            message="已经连上，但没有网络",
+            history=[],
+            continuation_intent="knowledge",
+            context_query="日本 5G WiFi 蛋不能用",
+            previous_dialogue_state=previous_state,
+        )
+
+    assert result.route == "knowledge"
     assert result.handoff is False
-    assert "ORD-1001" in result.answer
-    assert "shipped" in result.answer
+    assert result.awaiting_input is None
+    assert result.dialogue_state["awaiting"] is None
+    assert len(result.answer) < 900
+    assert "设备型号" not in result.answer
 
 
 def test_english_knowledge_query_gets_deterministic_chinese_search_terms() -> None:

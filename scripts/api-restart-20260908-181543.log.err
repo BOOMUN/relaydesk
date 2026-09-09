@@ -1,0 +1,8 @@
+INFO:     Started server process [25992]
+INFO:     Waiting for application startup.
+C:\Users\Administrator\PycharmProjects\agent\backend\app\services\embeddings.py:69: UserWarning: The model sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2 now uses mean pooling instead of CLS embedding. In order to preserve the previous behaviour, consider either pinning fastembed version to 0.5.1 or using `add_custom_model` functionality.
+  model = TextEmbedding(
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+Model call failed stage=tool_routing category=timeout error_type=OpenAITimeoutError
+Model call failed stage=tool_routing category=timeout error_type=OpenAITimeoutError

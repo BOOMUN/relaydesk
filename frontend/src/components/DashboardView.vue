@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ArrowRight, BookOpenText, Bot, CircleAlert, Clock3, MessageSquareText, UserRoundCheck, Users } from '@lucide/vue'
 import { api } from '../api'
+import ContactAvatar from './ContactAvatar.vue'
 import { useLocale } from '../i18n'
 import type { DashboardData } from '../types'
 
@@ -111,7 +112,7 @@ onMounted(async () => {
           </div>
           <div class="recent-list">
             <div v-for="conversation in data.recent_conversations" :key="conversation.id" class="recent-row">
-              <div class="contact-avatar">{{ conversation.contact.display_name.slice(0, 1).toUpperCase() }}</div>
+              <ContactAvatar :contact="conversation.contact" class="contact-avatar" />
               <div class="recent-copy">
                 <strong>{{ conversation.contact.display_name }}</strong>
                 <span>{{ conversation.last_message }}</span>

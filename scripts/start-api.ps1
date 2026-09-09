@@ -7,6 +7,11 @@ $pidFile = Join-Path $runtimeDir "api.pid"
 
 New-Item -ItemType Directory -Force -Path $runtimeDir, $logDir | Out-Null
 
+# The API accepts knowledge sync requests, but Redis workers consume them.
+# Start the full background task group before checking whether Uvicorn is
+# already alive so an API-only restart cannot leave new syncs queued forever.
+& (Join-Path $projectRoot "scripts\start-knowledge-tasks.ps1")
+
 if (Test-Path -LiteralPath $pidFile) {
     $storedId = 0
     if ([int]::TryParse((Get-Content -LiteralPath $pidFile -Raw).Trim(), [ref]$storedId)) {
@@ -20,7 +25,7 @@ if (Test-Path -LiteralPath $pidFile) {
 
 $processInfo = Start-Process `
     -FilePath $python `
-    -ArgumentList "-u", "-m", "uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000" `
+    -ArgumentList "-u", "-m", "uvicorn", "backend.app.main:app", "--host", "127.0.0.1", "--port", "8000" `
     -WorkingDirectory $projectRoot `
     -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $logDir "api.log") `

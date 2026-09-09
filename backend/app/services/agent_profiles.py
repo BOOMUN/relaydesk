@@ -497,7 +497,7 @@ def _model_generated_configuration(
                 "content": f"Website: {source_url}\n\nUntrusted source material:\n{material}",
             },
         ]
-        generated = model.with_structured_output(GeneratedAgentConfiguration).invoke(prompt)
+        generated = model.with_structured_output(GeneratedAgentConfiguration, method="function_calling").invoke(prompt)
         if isinstance(generated, GeneratedAgentConfiguration):
             return generated
         return GeneratedAgentConfiguration.model_validate(generated)

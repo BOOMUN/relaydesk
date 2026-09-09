@@ -21,6 +21,7 @@ from .embeddings import (
     configured_embedding_model,
     embed_query,
     get_embeddings,
+    embedding_fingerprint,
 )
 from .knowledge_ingestion import rebuild_document_chunks
 from .product_price_query import (
@@ -623,8 +624,18 @@ def _ensure_document_chunks(db: Session, documents: list[KnowledgeDocument]) -> 
         ).all()
     )
     changed = False
+    stale_ids = {
+        row.document_id
+        for row in db.execute(
+            select(KnowledgeChunk.document_id, KnowledgeChunk.embedding_model, KnowledgeChunk.metadata_json)
+            .where(KnowledgeChunk.document_id.in_(document_ids))
+        )
+        if isinstance(row.metadata_json, dict)
+        and row.metadata_json.get("embedding_fingerprint")
+        and row.metadata_json["embedding_fingerprint"] != embedding_fingerprint(row.embedding_model)
+    }
     for document in documents:
-        if document.id in indexed_ids:
+        if document.id in indexed_ids and document.id not in stale_ids:
             continue
         rebuild_document_chunks(db, document)
         changed = True

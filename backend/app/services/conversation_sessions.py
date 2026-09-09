@@ -92,11 +92,20 @@ def prepare_inbound_context(
     previous_metadata = _message_metadata(previous) if previous is not None else {}
     previous_state = str(previous_metadata.get(CONTEXT_CLOSE_STATE_KEY) or "")
     previous_session_id = str(previous_metadata.get(CONTEXT_SESSION_ID_KEY) or "")
+    previous_due = _parse_datetime(previous_metadata.get(CONTEXT_CLOSE_DUE_AT_KEY))
+    if previous is not None and previous_due is not None and previous_due <= now:
+        previous_metadata[CONTEXT_CLOSE_STATE_KEY] = "closed"
+        previous_metadata.pop(CONTEXT_CLOSE_DUE_AT_KEY, None)
+        previous_metadata["ai_context_closed_at"] = now.isoformat()
+        previous_metadata["ai_context_close_reason"] = "expired_before_next_inbound"
+        previous.metadata_json = previous_metadata
     can_continue = bool(
         previous
         and previous_session_id
         and previous_state not in {"closed", "cancelled"}
         and not force_new
+        and previous_due is not None
+        and previous_due > now
     )
 
     if can_continue:
@@ -188,7 +197,9 @@ def mark_context_session_resumed(
     if metadata.get(CONTEXT_CLOSE_STATE_KEY) != "paused":
         return str(metadata.get(CONTEXT_SESSION_ID_KEY) or "") or None
     metadata[CONTEXT_CLOSE_STATE_KEY] = "resumed"
-    metadata.pop(CONTEXT_CLOSE_DUE_AT_KEY, None)
+    metadata[CONTEXT_CLOSE_DUE_AT_KEY] = (
+        resumed_at + timedelta(minutes=settings.ai_context_inactivity_minutes)
+    ).isoformat()
     metadata["ai_context_resumed_at"] = resumed_at.isoformat()
     metadata["ai_context_resume_reason"] = reason
     inbound.metadata_json = metadata

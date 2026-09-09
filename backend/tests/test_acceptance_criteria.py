@@ -203,9 +203,13 @@ def test_reliable_answer_has_source_and_unknown_answer_does_not_invent(
     assert "8 PM" in supported_reply["body"], json.dumps(
         supported_reply["metadata_json"], ensure_ascii=False
     )
-    assert "Sources\n[1]" in supported_reply["body"]
-    assert "https://docs.example.com/airport-pickup" in supported_reply["body"]
+    assert "Sources" not in supported_reply["body"]
+    assert "https://docs.example.com/airport-pickup" not in supported_reply["body"]
     assert supported_reply["metadata_json"]["sources"]
+    assert (
+        supported_reply["metadata_json"]["sources"][0]["source_url"]
+        == "https://docs.example.com/airport-pickup"
+    )
 
     unsupported = _inbound(
         authenticated_client,

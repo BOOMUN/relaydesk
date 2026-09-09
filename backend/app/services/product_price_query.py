@@ -22,6 +22,12 @@ FULL_CATALOG_TERMS = (
     "完整价目表",
     "完整價格表",
     "完整價目表",
+    "完整目录",
+    "完整目錄",
+    "全部目录",
+    "全部目錄",
+    "所有目录",
+    "所有目錄",
     "全部价格",
     "全部價格",
     "所有价格",
@@ -30,6 +36,12 @@ FULL_CATALOG_TERMS = (
     "所有產品價格",
     "full price list",
     "complete price list",
+    "full catalog",
+    "full catalogue",
+    "complete catalog",
+    "complete catalogue",
+    "entire catalog",
+    "entire catalogue",
     "all prices",
 )
 PRICE_TERMS = (
@@ -1087,7 +1099,208 @@ def _safe_reverse_subject_match(subject: str, value: str) -> bool:
 
 
 def is_full_catalog_request(query: str) -> bool:
-    return _contains_any(query, FULL_CATALOG_TERMS)
+    if _contains_any(query, FULL_CATALOG_TERMS):
+        return True
+    normalized = _simplified(query)
+    # Keep catalogue pagination behind an explicit customer quantifier even
+    # when a product noun appears between it and "prices" (for example,
+    # "全部 WiFi 价格" or "all eSIM prices").
+    return bool(
+        re.search(
+            r"(?:全部|所有|完整).{0,20}(?:目录|价目表|价格|产品|商品|wifi|e\s*-?\s*sim)",
+            normalized,
+        )
+        or re.search(
+            r"\b(?:all|every|complete|full|entire)\b.{0,40}"
+            r"\b(?:prices?|catalog(?:ue)?|products?|wifi|e\s*-?\s*sim)\b",
+            normalized,
+        )
+    )
+
+
+_CONNECTIVITY_QUERY_TERMS = (
+    "pocket wifi",
+    "portable wifi",
+    "wifi egg",
+    "wifi蛋",
+    "随身wifi",
+    "流动wifi",
+    "流動wifi",
+    "移动wifi",
+    "移動wifi",
+    "wi-fi",
+    "wifi",
+    "e-sim",
+    "esim",
+    "sim卡",
+    "上网卡",
+    "上網卡",
+    "流量卡",
+)
+
+
+def _requested_connectivity_product_types(query: str) -> set[str]:
+    normalized = _simplified(query)
+    requested: set[str] = set()
+    if re.search(r"(?<![a-z0-9])e\s*-?\s*sim(?![a-z0-9])", normalized):
+        requested.add("esim")
+    if any(
+        term in normalized
+        for term in ("wifi", "wifi蛋", "随身wifi", "流动wifi", "移动wifi", "wifi egg")
+    ):
+        requested.add("wifi_rental")
+    return requested
+
+
+def _generic_connectivity_query_has_filter(query: str) -> bool:
+    """Return whether a connectivity query contains an unrecognised filter.
+
+    Known destinations are checked against structured catalogue fields before
+    this helper runs. What remains after removing ordinary pricing, product,
+    duration and conversational words is therefore a customer-supplied filter
+    such as ``火星`` or ``Mars``. Keeping this deliberately small prevents a
+    generic WiFi/eSIM question from becoming an implicit full catalogue.
+    """
+
+    residual = _simplified(query)
+    removable_terms = (
+        *_CONNECTIVITY_QUERY_TERMS,
+        *PRICE_TERMS,
+        "do you have",
+        "could you show me",
+        "can you show me",
+        "show me",
+        "tell me",
+        "how much",
+        "what are",
+        "what is",
+        "what",
+        "which",
+        "please",
+        "available",
+        "availability",
+        "options",
+        "option",
+        "plans",
+        "plan",
+        "rates",
+        "rate",
+        "rental",
+        "rent",
+        "travel",
+        "trip",
+        "internet",
+        "data",
+        "for",
+        "have",
+        "普通",
+        "一般",
+        "高用量",
+        "大流量",
+        "无限流量",
+        "無限流量",
+        "不限流量",
+        "每日",
+        "每天",
+        "一天",
+        "套餐",
+        "方案",
+        "选项",
+        "選項",
+        "有什么",
+        "有什麼",
+        "有哪些",
+        "有哪种",
+        "有哪種",
+        "有哪几种",
+        "有哪幾種",
+        "哪种",
+        "哪種",
+        "哪个",
+        "哪個",
+        "哪款",
+        "请问",
+        "請問",
+        "我想知道",
+        "想知道",
+        "我想了解",
+        "想了解",
+        "麻烦",
+        "麻煩",
+        "告诉我",
+        "告訴我",
+        "给我",
+        "給我",
+        "发我",
+        "發我",
+        "看看",
+        "看一下",
+        "查一下",
+        "推荐",
+        "推薦",
+        "想要",
+        "需要",
+        "我要",
+        "可以",
+        "能否",
+        "能不能",
+        "是否",
+        "产品",
+        "產品",
+        "商品",
+        "设备",
+        "設備",
+        "网络",
+        "網絡",
+        "租赁",
+        "租賃",
+        "租借",
+        "租用",
+        "购买",
+        "購買",
+        "出国",
+        "出國",
+        "旅行",
+        "旅游",
+        "旅遊",
+        "目的地",
+        "国家",
+        "國家",
+        "地区",
+        "地區",
+        "前往",
+        "出发",
+        "出發",
+    )
+    for term in sorted({_simplified(item) for item in removable_terms}, key=len, reverse=True):
+        residual = residual.replace(term, " ")
+    residual = re.sub(
+        r"(?<![a-z0-9])(?:4g|5g|lte|[0-9]+(?:\.[0-9]+)?\s*(?:gb|mb|tb))(?![a-z0-9])",
+        " ",
+        residual,
+    )
+    residual = re.sub(r"[0-9]+\s*(?:天|日|晚|周|週|星期|个月|個月|月)", " ", residual)
+    residual = re.sub(r"(?:去|到|在|的|有|要|买|買|租|吗|嗎|呢|吧|啊|呀)", " ", residual)
+    tokens = re.findall(r"[a-z]{2,}|[\u3400-\u9fff]{2,}", residual)
+    english_noise = {"are", "can", "could", "is", "the", "there", "you"}
+    return any(token not in english_noise for token in tokens)
+
+
+def _connectivity_filter_state(products: list[Product], query: str) -> str | None:
+    """Classify an explicit WiFi/eSIM query as matched, missing or unknown."""
+
+    requested_types = _requested_connectivity_product_types(query)
+    if not requested_types:
+        return None
+    for product in products:
+        if product.product_type not in requested_types:
+            continue
+        if any(
+            _query_contains_alias(query, alias)
+            for alias in _destination_aliases(product.destination or "")
+        ):
+            return "matched"
+    return "unknown" if _generic_connectivity_query_has_filter(query) else "missing"
 
 
 def _product_haystack(product: Product) -> str:
@@ -1930,6 +2143,30 @@ def _selected_esim_quote_ids(
     return selected
 
 
+def _high_usage_offer_score(product: Product, offer: ProductPriceOffer, query: str) -> int:
+    normalized = _simplified(query).casefold()
+    if not any(
+        term in normalized
+        for term in ("高用量", "大流量", "很多流量", "无限", "不限量", "unlimited", "high data", "heavy use")
+    ):
+        return 0
+    text = _simplified(
+        " ".join(
+            filter(
+                None,
+                (product.name, product.description, offer.label, offer.data_label),
+            )
+        )
+    ).casefold()
+    if any(term in text for term in ("无限", "不限量", "unlimited")):
+        return 10_000
+    sizes = [
+        float(value)
+        for value in re.findall(r"(\d+(?:\.\d+)?)\s*(?:gb|g\b)", text, re.I)
+    ]
+    return int(max(sizes, default=0) * 100)
+
+
 def _estimate_offer_amount(
     offer: ProductPriceOffer,
     period: RentalPeriod | None,
@@ -2307,6 +2544,134 @@ def _rental_period_clarification(language: str) -> str:
     return "请提供具体租借天数，或开始／结束日期，我可以为你计算预计总价（实际以网址结算为准）。"
 
 
+# A rental/purchase verb combined with a WiFi/eSIM mention means the customer
+# wants to book, not troubleshoot.  Without a destination the catalogue can
+# only dump every option, so the agent asks first instead.
+_RENTAL_OR_PURCHASE_INTENT_RE = re.compile(
+    r"(?:租|預訂|预订|購買|购买|買|买)"
+    r"|\b(?:rent|rental|hire|buy|purchase|book)\b",
+    re.I,
+)
+
+
+def rental_request_missing_trip_details(
+    db: Session,
+    tenant_id: int,
+    query: str,
+) -> str | None:
+    """Return the clarification template key for a rental/buy request that
+    names WiFi or eSIM but omits the destination, or None when the catalogue
+    lookup can proceed directly.
+    """
+
+    normalized = _simplified(query)
+    if not _requested_connectivity_product_types(normalized):
+        return None
+    if not _RENTAL_OR_PURCHASE_INTENT_RE.search(normalized):
+        return None
+    # Order references route to the read-only order lookup instead.
+    if re.search(r"\b[A-Z]{2,5}-\d{3,}\b", query):
+        return None
+    try:
+        products = _load_catalog_products(db, tenant_id)
+    except Exception:
+        return None
+    requested_types = _requested_connectivity_product_types(normalized)
+    destination_known = any(
+        _query_contains_alias(normalized, alias)
+        for product in products
+        if product.product_type in requested_types
+        for alias in _destination_aliases(product.destination or "")
+    )
+    if destination_known:
+        return None
+    if resolve_rental_period(normalized) is not None:
+        return "pricing_destination"
+    return "pricing_trip_details"
+
+
+def catalog_trip_request_gap(
+    db: Session,
+    tenant_id: int,
+    query: str,
+) -> dict[str, object] | None:
+    """Return missing pricing keywords for a destination-bearing request.
+
+    This is a deterministic pre-model gate. A bare destination such as
+    ``韩国`` or a pricing request without a rental period becomes a clarifying
+    question instead of an ambiguous catalogue answer.
+    """
+
+    normalized = _simplified(query)
+    requested_types = _requested_connectivity_product_types(normalized)
+    compact_query = re.sub(r"[^0-9a-z\u3400-\u9fff]+", "", normalized)
+    try:
+        products = _load_catalog_products(db, tenant_id)
+    except Exception:
+        return None
+
+    matched_products: list[Product] = []
+    matched_compact_aliases: set[str] = set()
+    for product in products:
+        if requested_types and product.product_type not in requested_types:
+            continue
+        for alias in _destination_aliases(product.destination or ""):
+            if not _query_contains_alias(normalized, alias):
+                continue
+            matched_products.append(product)
+            matched_compact_aliases.add(
+                re.sub(r"[^0-9a-z\u3400-\u9fff]+", "", _simplified(alias))
+            )
+            break
+    if len(matched_compact_aliases) != 1:
+        return None
+    matched_destination = next(iter(matched_compact_aliases))
+
+    residual = compact_query
+    for alias in matched_compact_aliases:
+        if alias:
+            residual = residual.replace(alias, "")
+    destination_only = bool(
+        not requested_types
+        and re.fullmatch(
+            r"(?:我|我们|要|想|去|到|请问|查询|看|一下|呢|啊|吧|呀)*",
+            residual,
+        )
+    )
+    rental_intent = bool(_RENTAL_OR_PURCHASE_INTENT_RE.search(normalized))
+    pricing_intent = bool(
+        rental_intent or any(term in normalized for term in PRICE_TERMS)
+    )
+    if not destination_only and not pricing_intent:
+        return None
+    product_type = next(iter(requested_types)) if len(requested_types) == 1 else None
+    # Generic price and recommendation questions may ask for a daily price or
+    # comparison without a total quote. Collect days only for an explicit
+    # rental/buy intent or an already-active collector session.
+    if not destination_only and product_type is None:
+        return None
+
+    rental_period = resolve_rental_period(normalized)
+    missing: list[str] = []
+    if product_type is None:
+        missing.append("product_type")
+    if rental_period is None:
+        missing.append("rental_period")
+    if not missing:
+        return None
+    return {
+        "destination": matched_destination,
+        "product_type": product_type,
+        "available_product_types": sorted(
+            {str(product.product_type or "") for product in matched_products}
+            - {""}
+        ),
+        "missing_fields": missing,
+        "pricing_intent": pricing_intent,
+        "rental_intent": rental_intent,
+        "destination_only": destination_only,
+    }
+
 def query_product_price_catalog(
     db: Session,
     tenant_id: int,
@@ -2314,10 +2679,13 @@ def query_product_price_catalog(
     *,
     language: str = "zh-CN",
     full_catalog: bool | None = None,
-    page_size: int = 20,
+    page_size: int | None = None,
+    offset: int = 0,
     rental_period_override: RentalPeriod | None = None,
 ) -> dict[str, Any]:
-    full = is_full_catalog_request(query) if full_catalog is None else full_catalog
+    # The caller/model cannot promote a vague customer request to a complete
+    # catalogue. The query itself must contain an explicit all/full request.
+    full = is_full_catalog_request(query)
     rental_period = (
         rental_period_override
         if rental_period_override is not None
@@ -2327,12 +2695,14 @@ def query_product_price_catalog(
     unspecified_period = _has_unspecified_rental_period(query)
     products = _load_catalog_products(db, tenant_id)
     scored: list[tuple[int, Product]] = []
-    has_specific_filter = False
-    for product in products:
-        score, specific = _product_score(product, query)
-        has_specific_filter = has_specific_filter or specific
-        if full or score > 0:
-            scored.append((score, product))
+    connectivity_filter_state = _connectivity_filter_state(products, query)
+    has_specific_filter = connectivity_filter_state == "unknown"
+    if full or connectivity_filter_state not in {"missing", "unknown"}:
+        for product in products:
+            score, specific = _product_score(product, query)
+            has_specific_filter = has_specific_filter or specific
+            if full or score > 0:
+                scored.append((score, product))
     if not full and not has_specific_filter:
         return {
             "found": False,
@@ -2421,79 +2791,157 @@ def query_product_price_catalog(
             "estimates": [],
             "rental_period_requested": unspecified_period,
         }
-    page_size = max(1, min(page_size, 20))
-    pages = [entries[index : index + page_size] for index in range(0, len(entries), page_size)]
-    segments: list[str] = []
-    estimates: list[dict[str, Any]] = []
     selected_esim_quote_ids = _selected_esim_quote_ids(entries, rental_period)
-    total_pages = len(pages)
-    for page_index, page in enumerate(pages, start=1):
-        if language == "en":
-            title = "*Current product prices*"
-        elif language == "zh-TW":
-            title = "*最新商品價格*"
-        else:
-            title = "*最新商品价格*"
-        if total_pages > 1:
-            title += f"（{page_index}/{total_pages}）"
-        lines = [title]
-        last_group: tuple[int, str] | None = None
-        for product, offer in page:
-            group = (product.source_id, product.category)
-            if group != last_group:
-                lines.append(f"\n*{product.source.name} · {_category_label(product.category, language)}*")
-                last_group = group
-            allow_fixed_coverage = offer.id in selected_esim_quote_ids
-            lines.append(
-                _offer_block(
-                    product,
-                    offer,
-                    language,
-                    rental_period=rental_period,
-                    allow_fixed_coverage=allow_fixed_coverage,
-                )
+    if not full:
+        entries.sort(
+            key=lambda item: (
+                item[1].id not in selected_esim_quote_ids if selected_esim_quote_ids else False,
+                -_high_usage_offer_score(item[0], item[1], query),
             )
-            estimate = _estimate_offer_amount(
+        )
+    # Ordinary recommendations stay short. A complete catalogue returns one
+    # ten-item page per turn and persists the next offset in dialogue metadata.
+    page_size = 10 if full and page_size is None else 3 if page_size is None else page_size
+    page_size = max(1, min(int(page_size), 10))
+    offset = max(0, int(offset or 0))
+    total_entries = len(entries)
+    if total_entries and offset >= total_entries:
+        offset = ((total_entries - 1) // page_size) * page_size
+    page_entries = entries[offset : offset + page_size]
+    has_more = offset + len(page_entries) < total_entries
+    next_offset = offset + len(page_entries) if has_more else None
+    total_pages = max(1, (total_entries + page_size - 1) // page_size)
+    page_index = min(total_pages, offset // page_size + 1)
+    max_age_hours = max(1, int(getattr(settings, "product_price_max_age_hours", 24)))
+    freshness_cutoff = datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
+
+    def observed_at(offer: ProductPriceOffer) -> datetime:
+        value = offer.last_seen_at
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+    # A recent item must never mask another stale quote on the same page.
+    page_oldest = min(observed_at(offer) for _, offer in page_entries)
+    stale = any(observed_at(offer) < freshness_cutoff for _, offer in page_entries)
+    if language == "en":
+        title = "*Reference product prices*" if stale else "*Current product prices*"
+    elif language == "zh-TW":
+        title = "*商品參考價格*" if stale else "*最新商品價格*"
+    else:
+        title = "*商品参考价格*" if stale else "*最新商品价格*"
+    if total_pages > 1:
+        title += f"（{page_index}/{total_pages}）"
+    lines = [title]
+    estimates: list[dict[str, Any]] = []
+    items: list[dict[str, Any]] = []
+    last_group: tuple[int, str] | None = None
+    for product, offer in page_entries:
+        group = (product.source_id, product.category)
+        if group != last_group:
+            lines.append(f"\n*{product.source.name} · {_category_label(product.category, language)}*")
+            last_group = group
+        allow_fixed_coverage = offer.id in selected_esim_quote_ids
+        customer_url = _customer_offer_url(product, offer)
+        lines.append(
+            _offer_block(
+                product,
                 offer,
-                rental_period,
-                allow_coverage=allow_fixed_coverage,
+                language,
+                rental_period=rental_period,
+                allow_fixed_coverage=allow_fixed_coverage,
             )
-            if estimate is not None and rental_period is not None:
-                amount, kind = estimate
-                estimates.append(
-                    {
-                        "product_id": product.id,
-                        "offer_id": offer.id,
-                        "currency": offer.currency.upper(),
-                        "amount": str(amount),
-                        "days": rental_period.days,
-                        "kind": kind,
-                    }
-                )
-        if page_index == total_pages:
-            latest = max(offer.last_seen_at for _, offer in entries)
-            if latest.tzinfo is None:
-                # SQLite returns timezone-aware columns as naive UTC values.
-                latest = latest.replace(tzinfo=timezone.utc)
-            local = latest.astimezone(ZoneInfo(settings.knowledge_sync_timezone))
-            if language == "en":
-                lines.append(f"\nSynced: {local:%Y-%m-%d %H:%M} ({settings.knowledge_sync_timezone}). Final checkout price prevails.")
-            elif language == "zh-TW":
-                lines.append(f"\n同步時間：{local:%Y-%m-%d %H:%M}（{settings.knowledge_sync_timezone}）。最終以訂單確認價格為準。")
-            else:
-                lines.append(f"\n同步时间：{local:%Y-%m-%d %H:%M}（{settings.knowledge_sync_timezone}）。最终以订单确认价格为准。")
-        segments.append("\n".join(lines))
-    if unavailable_products:
-        segments.append(_out_of_stock_segment(unavailable_products, language))
-    source_map: dict[int, dict[str, str | int]] = {}
-    for product, _ in entries:
+        )
+        estimate = _estimate_offer_amount(
+            offer,
+            rental_period,
+            allow_coverage=allow_fixed_coverage,
+        )
+        if estimate is not None and rental_period is not None:
+            amount, kind = estimate
+            estimates.append(
+                {
+                    "product_id": product.id,
+                    "offer_id": offer.id,
+                    "currency": offer.currency.upper(),
+                    "amount": str(amount),
+                    "days": rental_period.days,
+                    "kind": kind,
+                }
+            )
+        items.append(
+            {
+                "product_id": product.id,
+                "offer_id": offer.id,
+                "source_id": product.source_id,
+                "source_title": product.source.name,
+                "source": product.source.root_url,
+                "name": _localized_name(product, language),
+                "product_type": product.product_type,
+                "destination": product.destination,
+                "network": product.network,
+                "currency": offer.currency.upper(),
+                "price_amount": str(offer.price_amount),
+                "unit": offer.unit,
+                "availability": offer.availability,
+                "url": customer_url,
+                "last_seen_at": offer.last_seen_at.isoformat(),
+                "freshness_status": (
+                    "stale" if observed_at(offer) < freshness_cutoff else "fresh"
+                ),
+            }
+        )
+    # Out-of-stock records are appended only on the final page so one request
+    # never emits another catalogue page behind the customer's back.
+    if not has_more and unavailable_products:
+        lines.append("\n" + _out_of_stock_segment(unavailable_products, language))
+    local = page_oldest.astimezone(ZoneInfo(settings.knowledge_sync_timezone))
+    if stale:
+        if language == "en":
+            lines.append(
+                f"\nLast synced: {local:%Y-%m-%d %H:%M} ({settings.knowledge_sync_timezone}). "
+                "Please verify the current price on the purchase link."
+            )
+        elif language == "zh-TW":
+            lines.append(
+                f"\n最後同步：{local:%Y-%m-%d %H:%M}（{settings.knowledge_sync_timezone}）。"
+                "請在購買連結核實目前價格。"
+            )
+        else:
+            lines.append(
+                f"\n最后同步：{local:%Y-%m-%d %H:%M}（{settings.knowledge_sync_timezone}）。"
+                "请在购买链接核实当前价格。"
+            )
+    elif language == "en":
+        lines.append(f"\nSynced: {local:%Y-%m-%d %H:%M} ({settings.knowledge_sync_timezone}). Final checkout price prevails.")
+    elif language == "zh-TW":
+        lines.append(f"\n同步時間：{local:%Y-%m-%d %H:%M}（{settings.knowledge_sync_timezone}）。最終以訂單確認價格為準。")
+    else:
+        lines.append(f"\n同步时间：{local:%Y-%m-%d %H:%M}（{settings.knowledge_sync_timezone}）。最终以订单确认价格为准。")
+    if has_more:
+        if language == "en":
+            lines.append("\nReply “next page” to see more.")
+        elif language == "zh-TW":
+            lines.append("\n回覆「下一頁」查看其餘商品。")
+        else:
+            lines.append("\n回复“下一页”查看其余商品。")
+    segments = ["\n".join(lines)]
+    source_map: dict[int, dict[str, Any]] = {}
+    for product, _ in page_entries:
         source_map[product.source_id] = {
             "source_id": product.source_id,
             "title": product.source.name,
             "source": product.source.root_url,
             "source_type": "structured_product",
+            "freshness_status": "stale" if stale else "fresh",
+            "source_updated_at": page_oldest.isoformat(),
+            "item_urls": sorted(
+                {
+                    str(item["url"])
+                    for item in items
+                    if item["source_id"] == product.source_id and item.get("url")
+                }
+            ),
         }
-    for product in unavailable_products:
+    for product in unavailable_products if not has_more else []:
         source_map[product.source_id] = {
             "source_id": product.source_id,
             "title": product.source.name,
@@ -2513,6 +2961,15 @@ def query_product_price_catalog(
         "rental_period": period_payload,
         "estimates": estimates,
         "rental_period_requested": unspecified_period,
+        "items": items,
+        "returned_count": len(page_entries),
+        "offset": offset,
+        "page_size": page_size,
+        "has_more": has_more,
+        "next_offset": next_offset,
+        "total": total_entries,
+        "freshness_status": "stale" if stale else "fresh",
+        "source_updated_at": page_oldest.isoformat(),
     }
 
 
@@ -2524,7 +2981,12 @@ def build_product_price_tool(
     rental_period_override: RentalPeriod | None = None,
 ):
     @tool
-    def search_product_prices(query: str, full_catalog: bool = False) -> dict[str, Any]:
+    def search_product_prices(
+        query: str,
+        full_catalog: bool = False,
+        offset: int = 0,
+        page_size: int | None = None,
+    ) -> dict[str, Any]:
         """Read current verified product prices from the catalogue database.
 
         Use full_catalog only when the customer explicitly asks for every product or a
@@ -2534,6 +2996,8 @@ def build_product_price_tool(
         query_kwargs: dict[str, Any] = {
             "language": language,
             "full_catalog": full_catalog or is_full_catalog_request(query),
+            "offset": max(0, offset),
+            "page_size": page_size,
         }
         if rental_period_override is not None:
             query_kwargs["rental_period_override"] = rental_period_override

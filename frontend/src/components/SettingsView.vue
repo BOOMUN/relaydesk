@@ -17,6 +17,7 @@ import {
   Smartphone,
   Trash2,
   TriangleAlert,
+  UserPlus,
   Users,
   Webhook,
   X,
@@ -42,6 +43,16 @@ const teams = ref<Team[]>([])
 const agents = ref<Agent[]>([])
 const workspace = ref<WorkspaceInfo | null>(null)
 const quickReplies = ref<QuickReply[]>([])
+const accountModal = ref(false)
+const savingAccount = ref(false)
+const accountError = ref('')
+const accountForm = ref({
+  name: '',
+  email: '',
+  password: '',
+  role: 'agent' as 'agent' | 'manager',
+  team_id: null as number | null,
+})
 const replyModal = ref(false)
 const editingReply = ref<QuickReply | null>(null)
 const savingReply = ref(false)
@@ -97,7 +108,55 @@ const stateClass = computed(() => connection.value?.state === 'connected' ? 'con
 const canManageReplies = computed(() => ['admin', 'manager'].includes(props.session.user.role))
 const canManageTemplates = computed(() => ['admin', 'manager'].includes(props.session.user.role))
 const canManageRest = computed(() => props.session.user.role === 'admin')
+const canManageAccounts = computed(() => props.session.user.role === 'admin')
+const workspaceSeatsFull = computed(() => (
+  agents.value.length >= (workspace.value?.max_agent_seats || 5)
+))
 const webhookUrl = computed(() => connection.value?.webhook_url || `${window.location.origin}/api/webhooks/evolution`)
+
+function openAccountEditor() {
+  accountError.value = ''
+  accountForm.value = {
+    name: '',
+    email: '',
+    password: '',
+    role: 'agent',
+    team_id: teams.value.find((team) => team.is_default)?.id || teams.value[0]?.id || null,
+  }
+  accountModal.value = true
+}
+
+async function saveAccount() {
+  if (workspaceSeatsFull.value) {
+    accountError.value = locale.value === 'zh-TW' ? '客服席位已滿' : '客服席位已满'
+    return
+  }
+  savingAccount.value = true
+  accountError.value = ''
+  try {
+    await api.post<Agent>('/api/agents', {
+      name: accountForm.value.name.trim(),
+      email: accountForm.value.email.trim().toLowerCase(),
+      password: accountForm.value.password,
+      role: accountForm.value.role,
+      team_id: accountForm.value.team_id,
+    })
+    const [agentRows, workspaceInfo] = await Promise.all([
+      api.get<Agent[]>('/api/agents'),
+      api.get<WorkspaceInfo>('/api/workspace'),
+    ])
+    agents.value = agentRows
+    workspace.value = workspaceInfo
+    accountForm.value.password = ''
+    accountModal.value = false
+  } catch (error) {
+    accountError.value = error instanceof Error ? error.message : (
+      locale.value === 'zh-TW' ? '無法建立登入帳號' : '无法创建登录账号'
+    )
+  } finally {
+    savingAccount.value = false
+  }
+}
 
 async function copyWebhook() {
   await navigator.clipboard.writeText(webhookUrl.value)
@@ -424,10 +483,20 @@ onUnmounted(() => {
       </section>
 
       <section class="panel settings-panel full-span">
-        <div class="settings-heading"><Users :size="20" /><div><h3>{{ locale === 'zh-TW' ? '團隊與客服席位' : '团队与客服席位' }}</h3><span>{{ teams.length }} {{ locale === 'zh-TW' ? '個團隊' : '个团队' }} · {{ agents.length }}/{{ workspace?.max_agent_seats || 5 }} {{ t('seats') }}</span></div></div>
+        <div class="settings-heading settings-heading-actions">
+          <Users :size="20" />
+          <div><h3>{{ locale === 'zh-TW' ? '團隊與客服席位' : '团队与客服席位' }}</h3><span>{{ teams.length }} {{ locale === 'zh-TW' ? '個團隊' : '个团队' }} · {{ agents.length }}/{{ workspace?.max_agent_seats || 5 }} {{ t('seats') }}</span></div>
+          <button
+            v-if="canManageAccounts"
+            class="primary-button compact-button"
+            type="button"
+            :disabled="workspaceSeatsFull"
+            @click="openAccountEditor"
+          ><UserPlus :size="15" />{{ locale === 'zh-TW' ? '新增帳號' : '新增账号' }}</button>
+        </div>
         <div class="seat-policy-note">
           <strong>{{ locale === 'zh-TW' ? '統一發放帳號' : '统一发放账号' }}</strong>
-          <span>{{ locale === 'zh-TW' ? '目前工作區支援 5 個客服席位，不開放自行註冊。' : '当前工作区支持 5 个客服席位，不开放自行注册。' }}</span>
+          <span>{{ locale === 'zh-TW' ? '管理員可在此建立登入帳號；目前工作區支援 5 個客服席位，不開放自行註冊。' : '管理员可在此创建登录账号；当前工作区支持 5 个客服席位，不开放自行注册。' }}</span>
         </div>
         <div class="team-grid">
           <div v-for="team in teams" :key="team.id"><div class="team-mark">{{ team.name.slice(0, 1) }}</div><div><strong>{{ team.name }}</strong><span>{{ team.description }}</span></div><em v-if="team.is_default">{{ locale === 'zh-TW' ? '預設佇列' : '默认队列' }}</em></div>
@@ -454,6 +523,42 @@ onUnmounted(() => {
           <div v-if="!quickReplies.length" class="empty-state compact-state">{{ locale === 'zh-TW' ? '尚無快速回覆' : '暂无快捷回复' }}</div>
         </div>
       </section>
+    </div>
+
+    <div v-if="accountModal" class="modal-backdrop" @click.self="accountModal = false">
+      <form class="modal-panel small-modal" @submit.prevent="saveAccount">
+        <div class="modal-heading">
+          <div><p class="section-kicker">Team account</p><h2>{{ locale === 'zh-TW' ? '新增登入帳號' : '新增登录账号' }}</h2></div>
+          <button type="button" class="icon-button" :title="locale === 'zh-TW' ? '關閉' : '关闭'" @click="accountModal = false"><X :size="19" /></button>
+        </div>
+        <div class="form-grid two-columns">
+          <label><span>{{ locale === 'zh-TW' ? '顯示名稱' : '显示名称' }}</span><input v-model="accountForm.name" maxlength="120" autocomplete="name" required /></label>
+          <label><span>{{ locale === 'zh-TW' ? '登入郵箱（帳號）' : '登录邮箱（账号）' }}</span><input v-model="accountForm.email" type="email" maxlength="255" autocomplete="username" required /></label>
+        </div>
+        <label><span>{{ locale === 'zh-TW' ? '初始密碼' : '初始密码' }}</span><input v-model="accountForm.password" type="password" minlength="8" maxlength="128" autocomplete="new-password" required /></label>
+        <div class="form-grid two-columns">
+          <label>
+            <span>{{ locale === 'zh-TW' ? '帳號角色' : '账号角色' }}</span>
+            <select v-model="accountForm.role">
+              <option value="agent">{{ locale === 'zh-TW' ? '客服' : '客服' }}</option>
+              <option value="manager">{{ locale === 'zh-TW' ? '客服主管' : '客服主管' }}</option>
+            </select>
+          </label>
+          <label>
+            <span>{{ locale === 'zh-TW' ? '所屬團隊' : '所属团队' }}</span>
+            <select v-model="accountForm.team_id" :disabled="!teams.length">
+              <option v-if="!teams.length" :value="null">{{ locale === 'zh-TW' ? '暫無團隊' : '暂无团队' }}</option>
+              <option v-for="team in teams" :key="team.id" :value="team.id">{{ team.name }}</option>
+            </select>
+          </label>
+        </div>
+        <p class="muted-copy">{{ locale === 'zh-TW' ? '建立後即可使用登入郵箱與初始密碼登入 RelayDesk。密碼只會以安全雜湊保存。' : '创建后即可使用登录邮箱与初始密码登录 RelayDesk。密码只会以安全哈希保存。' }}</p>
+        <p v-if="accountError" class="form-error">{{ accountError }}</p>
+        <div class="modal-actions">
+          <button type="button" class="secondary-button" @click="accountModal = false">{{ locale === 'zh-TW' ? '取消' : '取消' }}</button>
+          <button class="primary-button" type="submit" :disabled="savingAccount"><UserPlus :size="16" />{{ savingAccount ? (locale === 'zh-TW' ? '建立中' : '创建中') : (locale === 'zh-TW' ? '建立帳號' : '创建账号') }}</button>
+        </div>
+      </form>
     </div>
 
     <div v-if="restModal" class="modal-backdrop" @click.self="restModal = false">

@@ -114,6 +114,28 @@ class UserSession(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class AuthSecurityEvent(Base):
+    """Durable, password-free audit trail for authentication abuse controls."""
+
+    __tablename__ = "auth_security_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int | None] = mapped_column(
+        ForeignKey("tenants.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(80), index=True)
+    identifier_hash: Mapped[str] = mapped_column(String(64), index=True)
+    ip_address: Mapped[str] = mapped_column(String(45), index=True)
+    user_agent: Mapped[str] = mapped_column(String(512), default="")
+    details: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )
+
+
 class AgentProfile(Base):
     """Tenant-owned AI agent configuration with one reviewed live version."""
 
@@ -307,6 +329,7 @@ class Conversation(Base):
     __tablename__ = "conversations"
     __table_args__ = (
         Index("ix_conversation_tenant_status_updated", "tenant_id", "status", "updated_at"),
+        Index("ix_conversation_tenant_archived_updated", "tenant_id", "archived_at", "updated_at"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -326,6 +349,7 @@ class Conversation(Base):
     unread_count: Mapped[int] = mapped_column(Integer, default=0)
     service_window_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_message_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
@@ -411,6 +435,7 @@ class ChannelWebhookEvent(Base):
             "provider", "account_key", "event_key", name="uq_channel_webhook_event"
         ),
         Index("ix_channel_webhook_event_status_received", "status", "received_at"),
+        Index("ix_channel_webhook_event_retry", "status", "next_attempt_at", "id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -430,6 +455,11 @@ class ChannelWebhookEvent(Base):
     status: Mapped[str] = mapped_column(String(30), default="received", index=True)
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
     failure_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    lock_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=5, server_default="5")
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     processed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -790,6 +820,118 @@ class RestActionEndpoint(Base):
     )
 
 
+class KnowledgeLearningTopic(Base):
+    """A continuously summarized topic learned from verified staff replies."""
+
+    __tablename__ = "knowledge_learning_topics"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "topic_key", name="uq_knowledge_learning_topic_key"),
+        Index("ix_knowledge_learning_topic_tenant_status", "tenant_id", "status"),
+        Index(
+            "ix_knowledge_learning_topic_tenant_seen",
+            "tenant_id",
+            "last_seen_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), index=True
+    )
+    topic_key: Mapped[str] = mapped_column(String(64))
+    canonical_question: Mapped[str] = mapped_column(Text)
+    language: Mapped[str] = mapped_column(String(16), default="unknown")
+    status: Mapped[str] = mapped_column(String(30), default="pending", index=True)
+    answer: Mapped[str] = mapped_column(Text, default="")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    example_questions: Mapped[list[str]] = mapped_column(JSON, default=list)
+    occurrence_count: Mapped[int] = mapped_column(Integer, default=1)
+    pending_count: Mapped[int] = mapped_column(Integer, default=1)
+    knowledge_document_id: Mapped[int | None] = mapped_column(
+        ForeignKey("knowledge_documents.id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+        index=True,
+    )
+    last_answered_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+    answered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    summarized_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class KnowledgeLearningEvent(Base):
+    """One immutable customer question with its eventual staff answer."""
+
+    __tablename__ = "knowledge_learning_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "customer_message_id",
+            name="uq_knowledge_learning_customer_message",
+        ),
+        Index(
+            "ix_knowledge_learning_event_conversation_status",
+            "tenant_id",
+            "conversation_id",
+            "status",
+        ),
+        Index(
+            "ix_knowledge_learning_event_topic_created",
+            "topic_id",
+            "created_at",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(
+        ForeignKey("tenants.id", ondelete="CASCADE"), index=True
+    )
+    topic_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge_learning_topics.id", ondelete="CASCADE"), index=True
+    )
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), index=True
+    )
+    customer_message_id: Mapped[int] = mapped_column(
+        ForeignKey("messages.id", ondelete="CASCADE"), index=True
+    )
+    ai_message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL"), nullable=True
+    )
+    agent_message_id: Mapped[int | None] = mapped_column(
+        ForeignKey("messages.id", ondelete="SET NULL"), nullable=True
+    )
+    answered_by_user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    question: Mapped[str] = mapped_column(Text)
+    answer: Mapped[str] = mapped_column(Text, default="")
+    language: Mapped[str] = mapped_column(String(16), default="unknown")
+    reason: Mapped[str] = mapped_column(String(500), default="insufficient_evidence")
+    status: Mapped[str] = mapped_column(String(30), default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    answered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class KnowledgeSource(Base):
     """A public website crawl configured by a knowledge manager."""
 
@@ -810,6 +952,7 @@ class KnowledgeSource(Base):
     max_pages: Mapped[int] = mapped_column(Integer, default=500)
     max_depth: Mapped[int] = mapped_column(Integer, default=5)
     discovered_pages: Mapped[int] = mapped_column(Integer, default=0)
+    processed_pages: Mapped[int] = mapped_column(Integer, default=0)
     imported_pages: Mapped[int] = mapped_column(Integer, default=0)
     failed_pages: Mapped[int] = mapped_column(Integer, default=0)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

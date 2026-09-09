@@ -6,6 +6,7 @@ import { ref } from 'vue'
 export type Locale = 'zh-CN' | 'zh-TW'
 
 const messages: Record<string, string> = {
+  aiChat: 'AI 對話',
   dashboard: '概覽', inbox: '收件匣', contacts: '聯絡人', knowledge: '知識庫', productPrices: '商品價格', analytics: '分析', aiAgent: 'AI 代理', settings: '設定',
   all: '全部', mine: '我的', unassigned: '未分配', unread: '未讀', waiting: '等待中', open: '處理中', pending: '待處理', solved: '已解決',
   search: '搜尋客戶或會話', noConversations: '暫無會話', selectConversation: '選擇一個會話',

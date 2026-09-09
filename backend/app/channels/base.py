@@ -61,6 +61,10 @@ class ChannelProvider(ABC):
         del external_message_id
         raise ChannelCapabilityError("delivery_reconcile")
 
+    def profile_picture_url(self, address: str) -> str | None:
+        del address
+        raise ChannelCapabilityError("profile_picture")
+
     def connection_status(self) -> dict[str, Any]:
         return {
             "provider": self.provider_name,

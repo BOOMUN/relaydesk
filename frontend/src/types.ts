@@ -13,6 +13,15 @@ export interface IntegrationStatus {
   mode: 'demo' | 'live'
 }
 
+export interface AiHealth {
+  configured: boolean
+  status: 'unconfigured' | 'unknown' | 'healthy' | 'busy' | 'auth_error' | 'unavailable'
+  last_success_at: string | null
+  last_error_code: string | null
+  model: string | null
+  in_flight: number
+}
+
 export interface Bootstrap {
   app_name: string
   user: User
@@ -53,6 +62,7 @@ export interface Message {
   delivery_status: string
   metadata_json: {
     route?: string
+    reason?: string | null
     sources?: Array<{
       document_id?: number
       product_id?: number
@@ -65,6 +75,15 @@ export interface Message {
       retrieval_score?: number | string | null
     }>
     language?: string
+    part_index?: number
+    part_count?: number
+    awaiting_input?: string | boolean | null
+    context_query?: string | null
+    safety_handoff_reason?: string | null
+    ai_context_session_id?: string | null
+    reply_group_id?: string | null
+    source_message_id?: number | null
+    rental_period?: Record<string, unknown> | null
     agent_profile_version_id?: number | null
     action_execution_id?: string
     action_error_code?: string | null
@@ -367,6 +386,30 @@ export interface KnowledgeDocument {
   updated_at: string
 }
 
+export interface KnowledgeLearningTopic {
+  id: number
+  status: 'pending' | 'learned' | 'pending_review' | 'approved' | 'rejected'
+  canonical_question: string
+  language: string
+  answer: string | null
+  summary: string
+  example_questions: string[]
+  occurrence_count: number
+  pending_count: number
+  knowledge_document_id: number | null
+  last_answered_by: string | null
+  last_seen_at: string
+  answered_at: string | null
+  summarized_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface KnowledgeLearningReviewResult {
+  id: number
+  status: KnowledgeLearningTopic['status']
+}
+
 export interface KnowledgeSource {
   id: number
   root_url: string
@@ -375,6 +418,7 @@ export interface KnowledgeSource {
   max_pages: number
   max_depth: number
   discovered_pages: number
+  processed_pages: number
   imported_pages: number
   failed_pages: number
   draft_pages: number

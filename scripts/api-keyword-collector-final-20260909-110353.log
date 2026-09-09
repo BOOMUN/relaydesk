@@ -1,0 +1,11 @@
+INFO:     127.0.0.1:56251 - "GET /api/health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56272 - "POST /api/auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56272 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56272 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56272 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56272 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56272 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56286 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56286 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56328 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56329 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK

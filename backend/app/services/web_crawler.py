@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html as html_module
 import ipaddress
+import json
 import re
 import socket
 import time
@@ -9,7 +10,7 @@ from collections import deque
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import PurePosixPath
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
@@ -74,6 +75,17 @@ SKIPPED_EXTENSIONS = {
     ".xlsx",
     ".xml",
     ".zip",
+}
+
+# These SongWiFi routes are client-rendered crawl noise. The useful editorial
+# content lives under /guides/, while product knowledge is generated from the
+# structured catalogue with canonical query URLs. Fetching the paths below on
+# every sync previously added several minutes without producing one document.
+SITE_SKIPPED_PATH_PREFIXES: dict[str, tuple[str, ...]] = {
+    "songwifi.com.hk": (
+        "/blog/detail/",
+        "/order/song-wifi/",
+    ),
 }
 
 
@@ -180,7 +192,13 @@ def _is_crawlable_url(url: str, allowed_site: str) -> bool:
     parsed = urlsplit(normalized)
     if _site_key(parsed.hostname or "") != allowed_site:
         return False
-    suffix = PurePosixPath(parsed.path.lower()).suffix
+    path = parsed.path.lower()
+    if any(
+        path.startswith(prefix)
+        for prefix in SITE_SKIPPED_PATH_PREFIXES.get(allowed_site, ())
+    ):
+        return False
+    suffix = PurePosixPath(path).suffix
     return suffix == ".pdf" or suffix not in SKIPPED_EXTENSIONS
 
 
@@ -249,11 +267,17 @@ class WebsiteCrawler:
         self.failed_count = 0
         self.skipped_count = 0
         self.processed_count = 0
+        self.attempted_count = 0
         self.limit_reached = False
         self.errors: list[str] = []
+        self.on_progress: Callable[[WebsiteCrawler], None] | None = None
 
     def close(self) -> None:
         self.http.close()
+
+    def _notify_progress(self) -> None:
+        if self.on_progress is not None:
+            self.on_progress(self)
 
     def crawl(self) -> Iterator[CrawledPage]:
         robots = self._robots_parser()
@@ -271,10 +295,12 @@ class WebsiteCrawler:
         last_request_at = 0.0
 
         try:
-            while queue and processed < self.max_pages:
+            while queue and self.attempted_count < self.max_pages:
                 url, depth = queue.popleft()
+                self.attempted_count += 1
                 if not robots.can_fetch(USER_AGENT, url):
                     self.skipped_count += 1
+                    self._notify_progress()
                     continue
                 elapsed = time.monotonic() - last_request_at
                 if crawl_delay > elapsed:
@@ -289,12 +315,14 @@ class WebsiteCrawler:
                 except CrawlError as exc:
                     self.failed_count += 1
                     self._remember_error(url, exc)
+                    self._notify_progress()
                     continue
                 processed += 1
                 self.processed_count = processed
                 if page is not None:
                     yield page
                 if depth >= self.max_depth:
+                    self._notify_progress()
                     continue
                 for link in links:
                     try:
@@ -306,9 +334,11 @@ class WebsiteCrawler:
                     scheduled.add(normalized)
                     queue.append((normalized, depth + 1))
                 self.discovered_count = len(scheduled)
+                self._notify_progress()
         finally:
             self.processed_count = processed
-            self.limit_reached = bool(queue and processed >= self.max_pages)
+            self.limit_reached = bool(queue and self.attempted_count >= self.max_pages)
+            self._notify_progress()
             self.close()
 
     def _robots_parser(self) -> RobotFileParser:
@@ -396,6 +426,31 @@ def extract_html(result: FetchResult) -> tuple[CrawledPage | None, list[str]]:
         or result.url
     )[:255]
 
+    faq_lines: list[str] = []
+    def collect_faq(value: Any) -> None:
+        if isinstance(value, list):
+            for item in value[:500]:
+                collect_faq(item)
+        elif isinstance(value, dict):
+            if value.get("@type") == "FAQPage":
+                for item in (value.get("mainEntity") or [])[:500]:
+                    if not isinstance(item, dict):
+                        continue
+                    answer = item.get("acceptedAnswer") or {}
+                    if not isinstance(answer, dict):
+                        continue
+                    question = _clean_line(str(item.get("name") or ""))
+                    body = _clean_line(BeautifulSoup(str(answer.get("text") or ""), "html.parser").get_text(" ", strip=True))
+                    if question and body:
+                        faq_lines.extend([f"## {question}", body])
+            if "@graph" in value:
+                collect_faq(value["@graph"])
+    for node in soup.find_all("script", attrs={"type": "application/ld+json"}):
+        try:
+            collect_faq(json.loads(node.get_text()))
+        except (ValueError, TypeError, RecursionError):
+            continue
+
     for node in soup.find_all(
         ["script", "style", "noscript", "template", "svg", "canvas", "form", "nav", "footer", "aside"]
     ):
@@ -404,7 +459,12 @@ def extract_html(result: FetchResult) -> tuple[CrawledPage | None, list[str]]:
         node.decompose()
     root = soup.find("main") or soup.find("article") or soup.body or soup
     lines: list[str] = []
-    for node in root.find_all(["h1", "h2", "h3", "h4", "p", "li", "dt", "dd", "th", "td"]):
+    content_tags = ["h1", "h2", "h3", "h4", "p", "li", "dt", "dd", "th", "td", "summary"]
+    for node in root.find_all([*content_tags, "div"]):
+        # FAQ accordion answers are often plain leaf divs. Include them while
+        # avoiding duplication of entire pages or nested semantic blocks.
+        if node.name == "div" and node.find([*content_tags, "div"]) is not None:
+            continue
         value = _clean_line(node.get_text(" ", strip=True))
         if value and node.name in {"h1", "h2", "h3", "h4"}:
             value = f"{'#' * int(node.name[1])} {value}"
@@ -414,6 +474,8 @@ def extract_html(result: FetchResult) -> tuple[CrawledPage | None, list[str]]:
         value = _clean_line(root.get_text(" ", strip=True))
         if value:
             lines.append(value)
+    if faq_lines:
+        lines.extend(line for line in faq_lines if line not in lines)
     content = "\n".join(lines)[:MAX_EXTRACTED_CHARS].strip()
     if len(content) < 20:
         return None, links
@@ -427,6 +489,7 @@ def extract_html(result: FetchResult) -> tuple[CrawledPage | None, list[str]]:
             metadata={
                 "http_content_type": result.content_type or "text/html",
                 "source_updated_at": result.last_modified,
+                "structured_faq_count": len(faq_lines) // 2,
             },
         ),
         links,

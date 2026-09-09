@@ -2,6 +2,7 @@ export class ApiError extends Error {
   constructor(
     message: string,
     public status: number,
+    public details?: unknown,
   ) {
     super(message)
   }
@@ -14,15 +15,17 @@ async function requestWithHeaders<T>(path: string, init?: RequestInit): Promise<
   }
   const response = await fetch(path, { ...init, headers, credentials: 'include' })
   if (!response.ok) {
+    let details: unknown
     let message = `請求失敗 (${response.status})`
     try {
       const body = await response.json()
+      details = body.detail
       if (typeof body.detail === 'string') message = body.detail
       else if (body.detail && typeof body.detail.message === 'string') message = body.detail.message
     } catch {
       // Keep the HTTP fallback when the server did not return JSON.
     }
-    throw new ApiError(message, response.status)
+    throw new ApiError(message, response.status, details)
   }
   if (response.status === 204) return { data: undefined as T, headers: response.headers }
   return { data: await response.json() as T, headers: response.headers }
