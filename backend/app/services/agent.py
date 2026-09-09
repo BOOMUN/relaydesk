@@ -2847,6 +2847,29 @@ class SupportAgentWorkflow:
             if original_query and original_query != reply
             else reply
         )[:2000]
+        # Deterministic slot completion: once a connectivity product is chosen,
+        # the rental duration is the last required slot for a total estimate.
+        # Ask for it before the agent quotes, so the customer gets a complete
+        # fill-in-the-blank conversation instead of an under-specified price.
+        product_chosen = bool(
+            re.search(r"(?i)e\s*sim|wi[ -]?fi|wifi\s*蛋", combined_reply)
+        )
+        days_known = resolve_rental_period(combined_reply) is not None
+        if product_chosen and not days_known:
+            language = str(state.get("language") or "zh-TW")
+            days_question = (
+                "How many days do you need it for?"
+                if language == "en"
+                else "请问需要租用几天？"
+            )
+            return {
+                "pending_question": {
+                    "question": days_question,
+                    "kind": "duration_clarification",
+                    "original_query": combined_reply[:1000],
+                },
+                "messages": [HumanMessage(content=reply)],
+            }
         return {
             "pending_question": None,
             "clarified_answer": reply,

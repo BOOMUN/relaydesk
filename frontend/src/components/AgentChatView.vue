@@ -324,7 +324,7 @@ onBeforeUnmount(reset)
     <div ref="transcript" class="chat-transcript" aria-live="polite" aria-relevant="additions text" :aria-busy="pending">
       <div v-if="needsPublish" class="chat-empty">
         <Bot :size="30" :stroke-width="1.6" />
-        <p>{{ traditional ? '尚未發佈 AI 代理配置，請先在「AI 代理」頁面發佈後再開始對話。' : '尚未发布 AI 代理配置，请先在「AI 代理」页面发布后再开始对话。' }}</p>
+        <p>{{ traditional ? '尚未發佈 AI 配置，請先完成發佈後再開始對話。' : '尚未发布 AI 配置，请先完成发布后再开始对话。' }}</p>
       </div>
       <div v-else-if="!turns.length" class="chat-empty">
         <Sparkles :size="30" :stroke-width="1.6" />

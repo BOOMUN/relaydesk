@@ -20,7 +20,6 @@ import ContactsView from './ContactsView.vue'
 import KnowledgeView from './KnowledgeView.vue'
 import ProductPricesView from './ProductPricesView.vue'
 import AnalyticsView from './AnalyticsView.vue'
-import AiAgentView from './AiAgentView.vue'
 import AgentChatView from './AgentChatView.vue'
 import SettingsView from './SettingsView.vue'
 
@@ -36,7 +35,6 @@ const items = computed(() => [
   { id: 'knowledge', label: t('knowledge'), icon: BookOpenText },
   { id: 'product-prices', label: t('productPrices'), icon: CircleDollarSign },
   { id: 'analytics', label: t('analytics'), icon: BarChart3 },
-  { id: 'ai-agent', label: t('aiAgent'), icon: Bot },
   { id: 'ai-chat', label: t('aiChat'), icon: MessagesSquare },
   { id: 'settings', label: t('settings'), icon: Settings },
 ])
@@ -101,7 +99,6 @@ const currentTitle = computed(() => items.value.find((item) => item.id === activ
         <KnowledgeView v-else-if="active === 'knowledge'" />
         <ProductPricesView v-else-if="active === 'product-prices'" />
         <AnalyticsView v-else-if="active === 'analytics'" />
-        <AiAgentView v-else-if="active === 'ai-agent'" :session="props.session" />
         <AgentChatView v-else-if="active === 'ai-chat'" />
         <SettingsView v-else :session="props.session" />
       </div>

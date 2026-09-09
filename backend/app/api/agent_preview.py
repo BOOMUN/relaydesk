@@ -58,7 +58,7 @@ def preview_agent(
 ):
     profile = published_agent_configuration(db, user.tenant_id)
     if profile is None:
-        raise HTTPException(status_code=409, detail="请先发布 AI 代理配置，再开始试聊")
+        raise HTTPException(status_code=409, detail="请先发布 AI 配置，再开始对话")
     try:
         result = support_agent_workflow.run(
             db,

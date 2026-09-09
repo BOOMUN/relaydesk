@@ -1,0 +1,158 @@
+INFO:     127.0.0.1:50256 - "GET /api/health HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54121 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54121 - "GET /assets/index-BXYuL2vV.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54122 - "POST /api/auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54122 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55264 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55264 - "GET /assets/index-BXYuL2vV.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57098 - "GET /assets/index-2YDx0vLs.css HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55264 - "GET /api/auth/me HTTP/1.1" 401 Unauthorized
+INFO:     127.0.0.1:55264 - "POST /api/auth/login HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55264 - "GET /api/health/ai HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57098 - "GET /api/teams HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50681 - "GET /api/agents HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51742 - "GET /api/quick-replies HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55627 - "GET /api/whatsapp/templates?status=APPROVED HTTP/1.1" 200 OK
+INFO:     127.0.0.1:50838 - "GET /api/inbox/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59374 - "GET /api/conversations?view=all&sort=newest&page=1&page_size=30 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59374 - "PATCH /api/conversations/7 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64258 - "GET /api/automation/sessions?conversation_id=7&limit=20 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60645 - "GET /api/automation/conversations/7/identity-verifications HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53803 - "GET /api/inbox/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57177 - "GET /api/actions?conversation_id=7&limit=50 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59374 - "GET /api/conversations/7/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59374 - "GET /api/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56469 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60727 - "GET / HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63843 - "GET /assets/index-2YDx0vLs.css HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60727 - "GET /assets/index-BXYuL2vV.js HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60727 - "GET /api/auth/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60727 - "GET /api/health/ai HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63843 - "GET /api/teams HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53676 - "GET /api/whatsapp/templates?status=APPROVED HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63951 - "GET /api/quick-replies HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55554 - "GET /api/agents HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54670 - "GET /api/inbox/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54670 - "GET /api/conversations?view=all&sort=newest&page=1&page_size=30 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56469 - "POST /api/agent-preview HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54670 - "PATCH /api/conversations/7 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63951 - "GET /api/automation/sessions?conversation_id=7&limit=20 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53676 - "GET /api/automation/conversations/7/identity-verifications HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55554 - "GET /api/actions?conversation_id=7&limit=50 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63843 - "GET /api/inbox/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63951 - "GET /api/contacts/7/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54670 - "GET /api/conversations/7/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53676 - "GET /api/contacts/9/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63951 - "GET /api/contacts/15/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:55554 - "GET /api/contacts/8/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54670 - "GET /api/contacts/7/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63843 - "GET /api/contacts/14/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:60727 - "GET /api/contacts/10/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:53676 - "GET /api/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63951 - "GET /api/contacts/11/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:55554 - "GET /api/contacts/4/avatar HTTP/1.1" 307 Temporary Redirect
+INFO:     127.0.0.1:63843 - "GET /api/contacts/12/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54670 - "GET /api/contacts/13/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54670 - "GET /api/contacts/32/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63951 - "GET /api/contacts/33/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:55554 - "GET /api/contacts/30/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:60727 - "GET /api/contacts/29/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63843 - "GET /api/contacts/31/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:55554 - "GET /api/contacts/24/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54670 - "GET /api/contacts/27/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:60727 - "GET /api/contacts/25/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63951 - "GET /api/contacts/22/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63843 - "GET /api/contacts/26/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63843 - "GET /api/contacts/20/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:60727 - "GET /api/contacts/19/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54670 - "GET /api/contacts/23/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:55554 - "GET /api/contacts/21/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63951 - "GET /api/contacts/18/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63843 - "GET /api/contacts/2/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:54670 - "GET /api/contacts/16/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63951 - "GET /api/contacts/1/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:60727 - "GET /api/contacts/5/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:55554 - "GET /api/contacts/6/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:60645 - "GET /api/quick-replies HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57177 - "GET /api/inbox/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53803 - "GET /api/conversations/7 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56469 - "GET /api/conversations?view=all&sort=newest&page=1&page_size=30 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57177 - "GET /api/automation/sessions?conversation_id=7&limit=20 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60645 - "GET /api/automation/conversations/7/identity-verifications HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53803 - "GET /api/actions?conversation_id=7&limit=50 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56469 - "GET /api/conversations/7/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55554 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55554 - "GET /api/quality-evaluation/latest HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52671 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52671 - "GET /api/quality-evaluation/latest HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52671 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52671 - "GET /api/quality-evaluation/latest HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52671 - "GET /api/product-prices/sources HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57582 - "GET /api/product-prices/products HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57582 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:57582 - "GET /api/quality-evaluation/latest HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58713 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64141 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:61254 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55995 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51565 - "GET /api/dashboard HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51565 - "GET /api/quality-evaluation/latest HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64617 - "GET /api/product-prices/products HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51565 - "GET /api/product-prices/sources HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59626 - "GET /api/auth/me HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63744 - "GET /api/knowledge/learning HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64617 - "GET /api/knowledge/sources HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51565 - "GET /api/knowledge HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51565 - "GET /api/health/ai HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64617 - "GET /api/teams HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53250 - "GET /api/whatsapp/templates?status=APPROVED HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59626 - "GET /api/quick-replies HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63744 - "GET /api/agents HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52000 - "GET /api/inbox/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52000 - "GET /api/conversations?view=all&sort=newest&page=1&page_size=30 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:52000 - "PATCH /api/conversations/7 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59626 - "GET /api/automation/sessions?conversation_id=7&limit=20 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53250 - "GET /api/automation/conversations/7/identity-verifications HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59626 - "GET /api/contacts/7/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:52000 - "GET /api/conversations/7/activity HTTP/1.1" 200 OK
+INFO:     127.0.0.1:64617 - "GET /api/inbox/stats HTTP/1.1" 200 OK
+INFO:     127.0.0.1:63744 - "GET /api/actions?conversation_id=7&limit=50 HTTP/1.1" 200 OK
+INFO:     127.0.0.1:59626 - "GET /api/contacts/8/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:51565 - "GET /api/contacts/10/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63744 - "GET /api/contacts/7/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:64617 - "GET /api/contacts/15/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:52000 - "GET /api/contacts/14/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:59626 - "GET /api/events HTTP/1.1" 200 OK
+INFO:     127.0.0.1:53250 - "GET /api/contacts/9/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:64617 - "GET /api/contacts/12/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:51565 - "GET /api/contacts/13/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63744 - "GET /api/contacts/11/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:51565 - "GET /api/contacts/33/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63744 - "GET /api/contacts/32/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63744 - "GET /api/contacts/30/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:51565 - "GET /api/contacts/31/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:51565 - "GET /api/contacts/27/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63744 - "GET /api/contacts/29/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:52000 - "GET /api/contacts/4/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63744 - "GET /api/contacts/25/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:51565 - "GET /api/contacts/26/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:53250 - "GET /api/contacts/23/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:64617 - "GET /api/contacts/22/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63744 - "GET /api/contacts/21/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:52000 - "GET /api/contacts/24/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:53250 - "GET /api/contacts/18/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:64617 - "GET /api/contacts/20/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:51565 - "GET /api/contacts/19/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:63744 - "GET /api/contacts/16/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:53250 - "GET /api/contacts/6/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:52000 - "GET /api/contacts/5/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:64617 - "GET /api/contacts/1/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:51565 - "GET /api/contacts/2/avatar HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:53254 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:54687 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:60742 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:55789 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:58416 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:62668 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:56074 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
+INFO:     127.0.0.1:51977 - "POST /api/webhooks/evolution HTTP/1.1" 200 OK
