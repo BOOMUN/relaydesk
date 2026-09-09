@@ -30,6 +30,7 @@ class PreviewHistoryItem(BaseModel):
 class AgentPreviewRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000)
     history: list[PreviewHistoryItem] = Field(default_factory=list, max_length=24)
+    session_id: str | None = Field(default=None, max_length=80)
 
     @field_validator("message")
     @classmethod
@@ -55,6 +56,7 @@ def preview_agent(
             customer_phone="",
             message=payload.message,
             history=[item.model_dump() for item in payload.history],
+            session_id=payload.session_id or None,
         )
     except Exception as exc:
         # Provider exception bodies can contain credentials or prompt text.

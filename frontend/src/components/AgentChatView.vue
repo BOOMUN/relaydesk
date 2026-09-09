@@ -50,7 +50,25 @@ type Reply = {
 type Turn = { role: 'user' | 'assistant'; content: string; reply?: Reply }
 type LogEntry = { label: string; detail?: string; tone: 'ok' | 'info' | 'warn' | 'fail' }
 
-const turns = ref<Turn[]>([])
+const SESSION_KEY = 'agentchat.preview.session'
+const TURNS_KEY = 'agentchat.preview.turns'
+
+function loadSavedTurns(): Turn[] {
+  try {
+    const raw = localStorage.getItem(TURNS_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+const sessionId = ref(localStorage.getItem(SESSION_KEY) || '')
+if (!sessionId.value) {
+  sessionId.value = crypto.randomUUID()
+  localStorage.setItem(SESSION_KEY, sessionId.value)
+}
+const turns = ref<Turn[]>(loadSavedTurns())
 const draft = ref('')
 const pending = ref(false)
 const error = ref('')
@@ -255,12 +273,21 @@ function reset() {
   generation++
   controller?.abort()
   controller = null
+  sessionId.value = crypto.randomUUID()
+  localStorage.setItem(SESSION_KEY, sessionId.value)
+  localStorage.removeItem(TURNS_KEY)
   turns.value = []
   dialogueState.value = null
   draft.value = ''
   pending.value = false
   error.value = ''
   void nextTick(() => input.value?.focus())
+}
+
+function persistTurns() {
+  try {
+    localStorage.setItem(TURNS_KEY, JSON.stringify(turns.value.slice(-48)))
+  } catch { /* Storage full or unavailable: context still lives server-side. */ }
 }
 
 async function send() {
@@ -273,23 +300,27 @@ async function send() {
   pending.value = true
   error.value = ''
   turns.value.push({ role: 'user', content: message })
+  persistTurns()
   draft.value = ''
   void scrollToLatest()
   try {
     const reply = await api.post<Reply>('/api/agent-preview', {
       message,
       history: priorTurns,
+      session_id: sessionId.value,
       dialogue_state: priorState,
     })
     if (requestGeneration !== generation) return
     needsPublish.value = false
     dialogueState.value = reply.dialogue_state
     turns.value.push({ role: 'assistant', content: reply.answer, reply })
+    persistTurns()
     void scrollToLatest()
   } catch (reason) {
     if (requestGeneration !== generation) return
     // Only remove this uncompleted local turn; retry cannot send a real message.
     turns.value.pop()
+    persistTurns()
     draft.value = message
     if (reason instanceof ApiError && reason.status === 409) {
       needsPublish.value = true
@@ -309,7 +340,9 @@ async function send() {
   }
 }
 
-onBeforeUnmount(reset)
+onBeforeUnmount(() => {
+  controller?.abort()
+})
 </script>
 
 <template>
