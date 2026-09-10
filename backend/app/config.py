@@ -78,7 +78,7 @@ class Settings(BaseSettings):
     openai_backup_api_mode: Literal["chat", "responses"] = "chat"
     openai_reasoning_effort: Literal["minimal", "low", "medium", "high", "xhigh"] | None = None
     openai_parallel_tool_calls_mode: Literal["caller", "omit", "enabled", "disabled"] = "disabled"
-    ai_model_timeout_seconds: int = Field(default=20, ge=1, le=60)
+    ai_model_timeout_seconds: int = Field(default=30, ge=1, le=60)
     ai_turn_timeout_seconds: int = Field(default=45, ge=5, le=120)
     ai_max_model_calls_per_turn: int = Field(default=4, ge=1, le=8)
     ai_model_cooldown_seconds: int = Field(default=30, ge=1, le=300)

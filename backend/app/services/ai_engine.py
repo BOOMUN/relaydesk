@@ -130,6 +130,14 @@ def is_explicit_handoff_request(message: str) -> bool:
     return bool(_EXPLICIT_HANDOFF_PATTERN.search(message))
 
 
+def _is_timeout_error(exc: BaseException) -> bool:
+    """Provider/client timeout detection without importing vendor exceptions."""
+    if isinstance(exc, TimeoutError):
+        return True
+    name = type(exc).__name__.lower()
+    return "timeout" in name or "timed out" in str(exc).lower()
+
+
 @dataclass
 class AgentResult:
     """What the platform needs in order to store and deliver an AI reply."""
@@ -603,7 +611,18 @@ def run(
         else:
             seeded = [] if state.values.get("messages") else _history_messages(history or [])
             payload = {"messages": [*seeded, HumanMessage(content=message)]}
-        result = agent.invoke(payload, config=config)
+        result = None
+        for attempt in range(2):
+            try:
+                result = agent.invoke(payload, config=config)
+                break
+            except Exception as exc:
+                # A heavy turn can exceed the per-call timeout without the
+                # provider being down; retry once before failing closed.
+                if attempt == 0 and _is_timeout_error(exc):
+                    _logger.info("AI engine call timed out, retrying once")
+                    continue
+                raise
     except Exception as exc:
         # Fail closed: a configured but unreachable/broken model hands off.
         _logger.warning("AI engine run failed", exc_info=True)

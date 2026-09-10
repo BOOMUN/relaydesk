@@ -32,6 +32,18 @@ class ScriptedChatModel(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=self.responses[index])])
 
 
+class TimeoutThenAnswerModel(ScriptedChatModel):
+    """Raises a timeout on the first model call, then answers normally."""
+
+    failures: int = 1
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ANN001, ANN003
+        if self.calls < self.failures:
+            self.calls += 1
+            raise TimeoutError("Request timed out.")
+        return super()._generate(messages, stop, run_manager, **kwargs)
+
+
 @pytest.fixture
 def engine(monkeypatch):
     ai_engine.reset_engine_for_tests()
@@ -83,6 +95,32 @@ def test_plain_chat_reply_with_scripted_model(engine):
     assert result.answer == "好的，两人共用一台就够。"
     assert result.handoff is False
     assert model.calls == 1
+
+
+def test_single_timeout_is_retried_before_handoff(engine):
+    model = TimeoutThenAnswerModel(
+        responses=[AIMessage(content="好的，已为您记下。")],
+        failures=1,
+    )
+    engine.setattr(ai_engine, "_get_model", lambda: model)
+    result = _run("九月11号出发", session_id="t-timeout-1")
+    assert result.handoff is False
+    assert result.route == "chat"
+    assert result.answer == "好的，已为您记下。"
+    assert model.calls == 2
+
+
+def test_persistent_timeout_hands_off_after_one_retry(engine):
+    model = TimeoutThenAnswerModel(
+        responses=[AIMessage(content="不应到达")],
+        failures=99,
+    )
+    engine.setattr(ai_engine, "_get_model", lambda: model)
+    result = _run("九月11号出发", session_id="t-timeout-2")
+    assert result.handoff is True
+    assert result.route == "handoff"
+    assert result.reason == "model_TimeoutError"
+    assert model.calls == 2
 
 
 def test_ask_customer_interrupts_and_customer_reply_resumes(engine):
