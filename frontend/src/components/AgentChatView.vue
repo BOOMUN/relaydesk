@@ -27,17 +27,9 @@ type Reply = {
   reason?: string | null
   awaiting_input?: string | null
   trace?: {
-    last_tool?: string | null
-    requested_tool_query?: string | null
-    retrieval_query?: string | null
-    rewritten_query?: string | null
-    query_rewrite_count?: number
-    product_intent?: boolean
-    knowledge_only?: boolean
-    used_evidence_ids?: string[]
-    evidence?: { evidence_id?: string; title?: string; source_type?: string }[]
-    context_intent?: string | null
-    context_query?: string | null
+    specialists?: string[]
+    tool_calls?: { tool?: string; detail?: string }[]
+    order_form?: Record<string, string>
   }
   model_diagnostics?: {
     calls?: ModelCall[]
@@ -105,112 +97,74 @@ function decisionLog(reply: Reply): LogEntry[] {
   const zh = traditional.value
   const entries: LogEntry[] = []
   const routeLabels: Record<string, string> = zh
-    ? { pricing: '報價查詢', knowledge: '知識檢索', order: '訂單查詢', greeting: '問候', handoff: '轉人工' }
-    : { pricing: '报价查询', knowledge: '知识检索', order: '订单查询', greeting: '问候', handoff: '转人工' }
+    ? { chat: '智能回覆', clarify: '主動追問客戶', handoff: '轉人工', fallback: '備用回覆' }
+    : { chat: '智能回复', clarify: '主动追问客户', handoff: '转人工', fallback: '备用回复' }
   entries.push({
     label: zh ? '意圖路由' : '意图路由',
     detail: routeLabels[reply.route || ''] || reply.route || (zh ? '未知' : '未知'),
     tone: 'info',
   })
-  const reasonLabels: Record<string, string> = zh
-    ? {
-        missing_customer_input: '缺少關鍵資訊，主動追問客戶',
-        missing_customer_input_no_progress: '客戶連續未提供關鍵資訊，停止追問',
-        model_requested_handoff: '模型判斷需要人工處理',
-        structured_product_match: '命中商品目錄結構化資料',
-        missing_business_knowledge: '知識庫缺少相關資料，轉人工處理',
-        selected_structured_product: '客戶已選定商品，直接回覆連結',
-        system_failure: '查詢暫時不可用',
-        agent_handoff: '工作流程判斷轉人工',
-      }
-    : {
-        missing_customer_input: '缺少关键信息，主动追问客户',
-        missing_customer_input_no_progress: '客户连续未提供关键信息，停止追问',
-        model_requested_handoff: '模型判断需要人工处理',
-        structured_product_match: '命中商品目录结构化数据',
-        missing_business_knowledge: '知识库缺少相关资料，转人工处理',
-        selected_structured_product: '客户已选定商品，直接回复链接',
-        system_failure: '查询暂时不可用',
-        agent_handoff: '工作流程判断转人工',
-      }
   if (reply.reason) {
+    const reason = reply.reason.startsWith('model_')
+      ? (zh ? '模型調用異常，轉人工兜底' : '模型调用异常，转人工兜底')
+      : reply.reason
     entries.push({
       label: zh ? '觸發原因' : '触发原因',
-      detail: reasonLabels[reply.reason] || reply.reason,
+      detail: reason,
       tone: 'info',
     })
   }
   const trace = reply.trace
   if (trace) {
+    const specialistLabels: Record<string, string> = zh
+      ? { 'general-purpose': '知識檢索專員', pricing_specialist: '報價檢索專員' }
+      : { 'general-purpose': '知识检索专员', pricing_specialist: '报价检索专员' }
+    for (const name of trace.specialists || []) {
+      entries.push({
+        label: zh ? '處理專員' : '处理专员',
+        detail: specialistLabels[name] || name,
+        tone: 'info',
+      })
+    }
     const toolLabels: Record<string, string> = zh
       ? {
-          search_support_knowledge: '知識檢索工具',
-          query_product_prices: '價格查詢工具',
-          lookup_customer_order: '訂單查詢工具（唯讀）',
-          get_vip_plan: 'VIP 計劃查詢',
-          transfer_to_human: '轉人工',
+          search_knowledge: '知識庫檢索',
+          search_product_prices: '實時價格查詢',
+          record_order_field: '記錄訂單信息',
+          request_human_handoff: '轉人工請求',
         }
       : {
-          search_support_knowledge: '知识检索工具',
-          query_product_prices: '价格查询工具',
-          lookup_customer_order: '订单查询工具（只读）',
-          get_vip_plan: 'VIP 计划查询',
-          transfer_to_human: '转人工',
+          search_knowledge: '知识库检索',
+          search_product_prices: '实时价格查询',
+          record_order_field: '记录订单信息',
+          request_human_handoff: '转人工请求',
         }
-    if (trace.last_tool) {
-      const tool = toolLabels[trace.last_tool] || trace.last_tool
+    for (const call of trace.tool_calls || []) {
+      const tool = toolLabels[call.tool || ''] || call.tool || ''
+      if (!tool) continue
       entries.push({
         label: zh ? '選用工具' : '选用工具',
-        detail: trace.requested_tool_query
-          ? `${tool}：${trace.requested_tool_query}`
-          : tool,
+        detail: call.detail ? `${tool}：${call.detail}` : tool,
         tone: 'info',
       })
     }
-    if (trace.retrieval_query && trace.retrieval_query !== trace.requested_tool_query) {
+    const fieldLabels: Record<string, string> = zh
+      ? { destination: '目的地', days: '使用天數', departure_date: '出發日期', pickup_method: '取還方式' }
+      : { destination: '目的地', days: '使用天数', departure_date: '出发日期', pickup_method: '取还方式' }
+    const collected = Object.entries(trace.order_form || {})
+      .filter(([, value]) => value)
+      .map(([field, value]) => `${fieldLabels[field] || field}=${value}`)
+    if (collected.length) {
       entries.push({
-        label: zh ? '檢索詞' : '检索词',
-        detail: trace.retrieval_query,
-        tone: 'info',
-      })
-    }
-    if (trace.rewritten_query) {
-      entries.push({
-        label: zh ? '檢索改寫' : '检索改写',
-        detail: trace.rewritten_query,
-        tone: 'info',
-      })
-    }
-    for (const item of trace.evidence || []) {
-      if (!item.title) continue
-      const kind = item.source_type === 'structured_product'
-        ? (zh ? '結構化商品' : '结构化商品')
-        : (zh ? '知識庫' : '知识库')
-      entries.push({
-        label: zh ? '命中資料' : '命中资料',
-        detail: `${item.evidence_id ? `[${item.evidence_id}] ` : ''}${item.title}（${kind}）`,
+        label: zh ? '訂單進度' : '订单进度',
+        detail: collected.join('，'),
         tone: 'ok',
-      })
-    }
-    if (trace.knowledge_only) {
-      entries.push({
-        label: zh ? '作答限制' : '作答限制',
-        detail: zh ? '僅使用知識庫資料' : '仅使用知识库资料',
-        tone: 'info',
-      })
-    }
-    if (trace.context_intent || trace.context_query) {
-      const intent = trace.context_intent ? (routeLabels[trace.context_intent] || trace.context_intent) : ''
-      entries.push({
-        label: zh ? '對話上下文' : '对话上下文',
-        detail: [intent, trace.context_query].filter(Boolean).join('：'),
-        tone: 'info',
       })
     }
   }
   const stageLabels: Record<string, string> = zh
-    ? { tool_routing: '工具路由（選擇能力）', retrieval_translation: '檢索翻譯', evidence_selection: '證據篩選', answer_generation: '回答生成' }
-    : { tool_routing: '工具路由（选择能力）', retrieval_translation: '检索翻译', evidence_selection: '证据筛选', answer_generation: '回答生成' }
+    ? { deep_agent: '智能體執行（主客服＋專員）' }
+    : { deep_agent: '智能体执行（主客服＋专员）' }
   for (const call of reply.model_diagnostics?.calls || []) {
     const stage = stageLabels[call.stage || ''] || call.stage || (zh ? '模型調用' : '模型调用')
     if (call.skipped) {
@@ -237,8 +191,8 @@ function decisionLog(reply: Reply): LogEntry[] {
     tone: reply.reply_mode === 'fallback' ? 'warn' : reply.reply_mode === 'guided' ? 'info' : 'ok',
   })
   const awaitingLabels: Record<string, string> = zh
-    ? { pricing_filter: '等待客戶補充目的地或篩選條件', product_selection: '等待客戶選擇商品編號' }
-    : { pricing_filter: '等待客户补充目的地或筛选条件', product_selection: '等待客户选择商品编号' }
+    ? { customer_reply: '等待客戶回覆' }
+    : { customer_reply: '等待客户回复' }
   if (reply.awaiting_input) {
     entries.push({
       label: zh ? '對話狀態' : '对话状态',
@@ -281,6 +235,7 @@ function reset() {
   draft.value = ''
   pending.value = false
   error.value = ''
+  needsPublish.value = false
   void nextTick(() => input.value?.focus())
 }
 

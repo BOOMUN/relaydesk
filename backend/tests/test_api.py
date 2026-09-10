@@ -214,7 +214,7 @@ def test_human_handoff_disables_ai_and_queues_followup(authenticated_client: Tes
     assert payload["conversation"]["status"] == "pending"
     assert (
         payload["conversation"]["messages"][-1]["body"]
-        == "这个问题我帮你转给同事跟进，客服会尽快回复你，请稍等。"
+        == "這個問題我幫你轉給同事跟進，客服會盡快回覆你，請稍等。"
     )
 
     message_count = len(payload["conversation"]["messages"])

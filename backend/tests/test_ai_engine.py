@@ -71,7 +71,9 @@ def test_explicit_handoff_short_circuits_without_model(engine):
     result = _run("我要转人工客服")
     assert result.handoff is True
     assert result.route == "handoff"
-    assert "转给同事" in result.answer
+    # Simplified input still gets the Traditional reply.
+    assert result.language == "zh-TW"
+    assert "轉給同事" in result.answer
 
 
 def test_english_explicit_handoff(engine):
@@ -329,3 +331,27 @@ def test_long_history_is_summarized_before_the_final_model_call(engine):
     assert result.route == "chat"
     assert result.answer == "已幫你續算好。"
     assert model.calls == 2
+
+
+@pytest.mark.parametrize(
+    "message,expected",
+    [
+        # Simplified Chinese input now replies in Traditional Chinese.
+        ("你好，多少钱", "zh-TW"),
+        ("這是繁體", "zh-TW"),
+        # Chinese mixed with Latin brand/keywords stays Chinese.
+        ("WiFi 蛋怎麼收費", "zh-TW"),
+        ("请问 pickup at airport 可以吗", "zh-TW"),
+        ("在日本用 WhatsApp 联系你们行吗", "zh-TW"),
+        # Pure English replies in English.
+        ("how much for 3 days", "en"),
+        ("Do you have WiFi egg rental?", "en"),
+        # Boundary: Latin-only brand terms with no CJK count as English.
+        ("WiFi 5G", "en"),
+        # No CJK and no Latin (emoji, digits) defaults to Traditional Chinese.
+        ("😀", "zh-TW"),
+        ("85212345678", "zh-TW"),
+    ],
+)
+def test_detect_language_boundaries(message, expected):
+    assert ai_engine.detect_language(message) == expected

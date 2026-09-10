@@ -631,6 +631,11 @@ p {
   margin: 0 auto;
 }
 
+.stacked-view {
+  display: grid;
+  gap: 26px;
+}
+
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);
@@ -4597,7 +4602,7 @@ p {
   display: grid;
   min-height: 44px;
   padding: 6px 9px;
-  grid-template-columns: 74px minmax(150px, 0.7fr) minmax(180px, 1fr) auto;
+  grid-template-columns: auto minmax(150px, 0.7fr) minmax(180px, 1fr) auto;
   align-items: center;
   gap: 8px;
   border-bottom: 1px solid var(--soft-line);
@@ -4817,7 +4822,7 @@ p {
   .interactive-option-list.list-options > div { grid-template-columns: 1fr 34px; }
   .interactive-option-list > div input { grid-column: 1; }
   .interactive-option-list > div button { grid-column: 2; grid-row: 1; }
-  .channel-account-strip > div { grid-template-columns: 66px minmax(0, 1fr) auto; }
+  .channel-account-strip > div { grid-template-columns: auto minmax(0, 1fr) auto; }
   .channel-account-strip small { grid-column: 2 / -1; }
   .template-table { overflow-x: auto; }
   .template-table-head,

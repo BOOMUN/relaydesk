@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
-  BarChart3,
   BookOpenText,
   Bot,
   CircleDollarSign,
@@ -29,12 +28,11 @@ const active = ref('inbox')
 const { locale, t } = useLocale()
 
 const items = computed(() => [
-  { id: 'dashboard', label: t('dashboard'), icon: LayoutDashboard },
   { id: 'inbox', label: t('inbox'), icon: Inbox },
   { id: 'contacts', label: t('contacts'), icon: Users },
   { id: 'knowledge', label: t('knowledge'), icon: BookOpenText },
   { id: 'product-prices', label: t('productPrices'), icon: CircleDollarSign },
-  { id: 'analytics', label: t('analytics'), icon: BarChart3 },
+  { id: 'dashboard', label: t('dashboard'), icon: LayoutDashboard },
   { id: 'ai-chat', label: t('aiChat'), icon: MessagesSquare },
   { id: 'settings', label: t('settings'), icon: Settings },
 ])
@@ -94,12 +92,14 @@ const currentTitle = computed(() => items.value.find((item) => item.id === activ
 
       <div class="workspace-content" :class="{ 'inbox-workspace': active === 'inbox', 'chat-workspace': active === 'ai-chat' }">
         <Transition name="page" mode="out-in">
-          <DashboardView v-if="active === 'dashboard'" key="dashboard" @open-inbox="active = 'inbox'" />
+          <div v-if="active === 'dashboard'" key="dashboard" class="stacked-view">
+            <DashboardView @open-inbox="active = 'inbox'" />
+            <AnalyticsView />
+          </div>
           <InboxView v-else-if="active === 'inbox'" key="inbox" :session="props.session" />
           <ContactsView v-else-if="active === 'contacts'" key="contacts" :session="props.session" />
           <KnowledgeView v-else-if="active === 'knowledge'" key="knowledge" />
           <ProductPricesView v-else-if="active === 'product-prices'" key="product-prices" />
-          <AnalyticsView v-else-if="active === 'analytics'" key="analytics" />
           <AgentChatView v-else-if="active === 'ai-chat'" key="ai-chat" />
           <SettingsView v-else key="settings" :session="props.session" />
         </Transition>

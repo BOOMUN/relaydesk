@@ -57,6 +57,9 @@ def preview_agent(
             message=payload.message,
             history=[item.model_dump() for item in payload.history],
             session_id=payload.session_id or None,
+            # Preview chats are throwaway tests: never read or write the
+            # cross-session customer memory that real WhatsApp chats use.
+            use_memory=False,
         )
     except Exception as exc:
         # Provider exception bodies can contain credentials or prompt text.

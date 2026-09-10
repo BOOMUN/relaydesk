@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -166,25 +167,14 @@ def _script_converter(config_name: str):
     return OpenCC(config_name)
 
 
-_TRADITIONAL_HINTS = set("這麼請問轉與為務時間產換貨訂號謝後價開關個邊國優")
-
-
 def detect_language(message: str) -> str:
-    """Pick the reply language from the customer's current message."""
+    """Pick the reply language: Chinese always replies Traditional, Latin stays English."""
 
-    if any(character in _TRADITIONAL_HINTS for character in message):
-        return "zh-TW"
     if re.search(r"[㐀-鿿]", message):
-        simplified = _script_converter("t2s.json").convert(message)
-        traditional = _script_converter("s2t.json").convert(message)
-        if simplified != message and traditional == message:
-            return "zh-TW"
-        if simplified == message and traditional != message:
-            return "zh-CN"
-        return "zh-CN"
+        return "zh-TW"
     if re.search(r"[A-Za-z]", message):
         return "en"
-    return "zh-CN"
+    return "zh-TW"
 
 
 def normalize_outbound_text(answer: str, *, language: str | None = None) -> str:
@@ -464,6 +454,39 @@ def _message_text(content: Any) -> str:
     return ""
 
 
+def _build_trace(messages: list[Any]) -> dict[str, Any]:
+    """Summarize what the deep agent did this turn for the preview UI."""
+
+    specialists: list[str] = []
+    tool_calls: list[dict[str, str]] = []
+    for message in messages:
+        for call in getattr(message, "tool_calls", None) or []:
+            name = str(call.get("name") or "")
+            raw_args = call.get("args")
+            args = raw_args if isinstance(raw_args, dict) else {}
+            if name == "task":
+                specialist = str(args.get("subagent_type") or "").strip()
+                if specialist and specialist not in specialists:
+                    specialists.append(specialist)
+                continue
+            if name == "ask_customer":
+                # The question itself is the customer-facing reply.
+                continue
+            detail = ""
+            if name in ("search_knowledge", "search_product_prices"):
+                detail = str(args.get("query") or "")
+                if args.get("full_catalog"):
+                    detail = f"{detail}（完整目录）" if detail else "完整目录"
+            elif name == "record_order_field":
+                labels = dict(ORDER_FIELDS)
+                field = str(args.get("field") or "")
+                detail = f"{labels.get(field, field)} = {args.get('value')}"
+            elif name == "request_human_handoff":
+                detail = str(args.get("reason") or "")
+            tool_calls.append({"tool": name, "detail": detail[:200]})
+    return {"specialists": specialists, "tool_calls": tool_calls}
+
+
 def _memory_namespace(
     tenant_id: int, customer_phone: str, conversation_id: int
 ) -> tuple[str, ...]:
@@ -537,9 +560,12 @@ def _system_prompt(
         render_agent_instructions(profile) if profile is not None else _DEFAULT_SYSTEM_PROMPT
     )
     language_names = {"zh-CN": "简体中文", "zh-TW": "繁體中文", "en": "English"}
+    directive = f"\n請始終用{language_names[language]}回覆。"
+    if language != "en":
+        directive += "即使客戶的消息夾雜英文或以英文為主,也必須全程用中文回覆,不得切換成英文。"
     return (
         f"{base}{_BEHAVIOR_RULES}{_memory_prompt(memory)}"
-        f"\n請始終用{language_names[language]}回覆。"
+        f"{directive}"
     )
 
 
@@ -554,6 +580,7 @@ def run(
     preferred_language: str | None = None,
     customer_phone: str = "",
     session_id: str | None = None,
+    use_memory: bool = True,
 ) -> AgentResult:
     """Produce one conversational reply for a customer message."""
 
@@ -585,7 +612,7 @@ def run(
 
     store = _get_store()
     memory_namespace = _memory_namespace(tenant_id, customer_phone, conversation_id)
-    memory = _load_customer_memory(store, memory_namespace)
+    memory = _load_customer_memory(store, memory_namespace) if use_memory else {}
 
     agent = create_deep_agent(
         model=model,
@@ -604,6 +631,7 @@ def run(
 
     try:
         state = agent.get_state(config)
+        prior_messages = len(state.values.get("messages") or [])
         if state.next:
             # The graph is parked at an ask_customer interrupt: the incoming
             # message is the customer's answer, so resume with it.
@@ -612,6 +640,7 @@ def run(
             seeded = [] if state.values.get("messages") else _history_messages(history or [])
             payload = {"messages": [*seeded, HumanMessage(content=message)]}
         result = None
+        started = time.monotonic()
         for attempt in range(2):
             try:
                 result = agent.invoke(payload, config=config)
@@ -623,6 +652,7 @@ def run(
                     _logger.info("AI engine call timed out, retrying once")
                     continue
                 raise
+        latency_ms = round((time.monotonic() - started) * 1000, 1)
     except Exception as exc:
         # Fail closed: a configured but unreachable/broken model hands off.
         _logger.warning("AI engine run failed", exc_info=True)
@@ -633,11 +663,45 @@ def run(
             language=language,
             reason=f"model_{type(exc).__name__}"[:500],
             agent_profile_version_id=version_id,
+            model_diagnostics={
+                "calls": [{
+                    "stage": "deep_agent",
+                    "status": "failed",
+                    "model": settings.openai_model,
+                    "error_code": type(exc).__name__,
+                }],
+                "call_count": 1,
+                "fallback_used": True,
+                "failure_stage": "deep_agent",
+            },
         )
+
+    diagnostics = {
+        "calls": [{
+            "stage": "deep_agent",
+            "status": "success",
+            "model": settings.openai_model,
+            "latency_ms": latency_ms,
+        }],
+        "call_count": 1,
+        "fallback_used": False,
+        "failure_stage": None,
+        "elapsed_ms": latency_ms,
+    }
+    all_messages = result.get("messages") or []
+    if 0 < prior_messages < len(all_messages):
+        turn_messages = all_messages[prior_messages:]
+    else:
+        # First turn, or summarization compacted the history mid-turn.
+        turn_messages = all_messages
+    trace = _build_trace(turn_messages)
 
     interrupted = result.get("__interrupt__")
     order_form = result.get("order_form") or {}
-    _save_customer_memory(store, memory_namespace, dict(order_form))
+    if order_form:
+        trace["order_form"] = dict(order_form)
+    if use_memory:
+        _save_customer_memory(store, memory_namespace, dict(order_form))
     if interrupted:
         value = interrupted[0].value
         question = (
@@ -653,6 +717,8 @@ def run(
             awaiting_input="customer_reply",
             language=language,
             dialogue_state={"thread_id": thread_id},
+            model_diagnostics=diagnostics,
+            trace=trace,
             agent_profile_version_id=version_id,
         )
 
@@ -675,6 +741,8 @@ def run(
             language=language,
             reason=str(handoff_reason)[:500],
             dialogue_state=dialogue_state,
+            model_diagnostics=diagnostics,
+            trace=trace,
             agent_profile_version_id=version_id,
         )
     if not answer:
@@ -683,6 +751,8 @@ def run(
             answer=_FALLBACK_ANSWERS[language],
             language=language,
             dialogue_state=dialogue_state,
+            model_diagnostics=diagnostics,
+            trace=trace,
             agent_profile_version_id=version_id,
         )
     return AgentResult(
@@ -690,5 +760,7 @@ def run(
         answer=answer,
         language=language,
         dialogue_state=dialogue_state,
+        model_diagnostics=diagnostics,
+        trace=trace,
         agent_profile_version_id=version_id,
     )
