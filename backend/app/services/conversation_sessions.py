@@ -339,11 +339,24 @@ def close_due_context_sessions(
             (message.metadata_json or {}).get("action_error_code") or ""
         ) or None
         if delivery_status == "failed":
-            retry_at = current_time + timedelta(minutes=settings.ai_context_close_retry_minutes)
             metadata = _message_metadata(inbound)
-            metadata[CONTEXT_CLOSE_STATE_KEY] = "retry"
-            metadata[CONTEXT_CLOSE_DUE_AT_KEY] = retry_at.isoformat()
+            try:
+                attempts = int(metadata.get("ai_context_close_attempts") or 0) + 1
+            except (TypeError, ValueError):
+                attempts = 1
+            metadata["ai_context_close_attempts"] = attempts
             metadata["ai_context_close_last_error"] = error_code
+            if attempts >= settings.ai_context_close_max_retries:
+                # Stop the retry loop: every attempt creates a new failed action
+                # execution and a new inbox error pill, so an unreachable provider
+                # otherwise floods the database and the UI every retry cycle.
+                metadata[CONTEXT_CLOSE_STATE_KEY] = "failed"
+                metadata.pop(CONTEXT_CLOSE_DUE_AT_KEY, None)
+                metadata["ai_context_close_failed_at"] = current_time.isoformat()
+            else:
+                retry_at = current_time + timedelta(minutes=settings.ai_context_close_retry_minutes)
+                metadata[CONTEXT_CLOSE_STATE_KEY] = "retry"
+                metadata[CONTEXT_CLOSE_DUE_AT_KEY] = retry_at.isoformat()
             inbound.metadata_json = metadata
             result.failed += 1
         else:

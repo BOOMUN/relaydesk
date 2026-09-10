@@ -365,3 +365,79 @@ def test_legacy_untracked_conversation_is_not_closed(
         result = close_due_context_sessions(db, now=utcnow() + timedelta(days=2))
         assert result.checked == 0
         assert db.get(Conversation, conversation.id).status == "open"
+
+
+def test_close_notice_gives_up_after_max_retries(authenticated_client, monkeypatch):
+    """A persistently failing provider must not spawn endless failed actions."""
+    del authenticated_client
+
+    original_send = DemoChannelProvider.send
+
+    def always_fail_send(self, outbound):
+        if outbound.text != CONTEXT_CLOSE_MESSAGE:
+            return original_send(self, outbound)
+        raise ChannelProviderError(
+            "provider broken",
+            code="provider_http_400",
+            retryable=False,
+        )
+
+    monkeypatch.setattr(
+        "backend.app.channels.demo.DemoChannelProvider.send",
+        always_fail_send,
+    )
+
+    with SessionLocal() as db:
+        inbound_result = receive_inbound(
+            db,
+            tenant_id=1,
+            wa_id="85260000305",
+            phone="+85260000305",
+            display_name="Storm Customer",
+            body="你好",
+        )
+        conversation_id = inbound_result.conversation.id
+        inbound = db.scalar(
+            select(Message).where(
+                Message.conversation_id == conversation_id,
+                Message.direction == MessageDirection.INBOUND.value,
+            )
+        )
+        assert inbound is not None
+
+        from backend.app.config import settings
+        from backend.app.models import ActionExecution
+
+        def failed_send_actions() -> int:
+            return len(
+                db.scalars(
+                    select(ActionExecution).where(
+                        ActionExecution.conversation_id == conversation_id,
+                        ActionExecution.action_name == "whatsapp.text.send",
+                        ActionExecution.status == "failed",
+                    )
+                ).all()
+            )
+
+        due_at = _parsed(inbound.metadata_json[CONTEXT_CLOSE_DUE_AT_KEY])
+        run_at = due_at
+        for attempt in range(settings.ai_context_close_max_retries):
+            result = close_due_context_sessions(db, now=run_at + timedelta(seconds=1))
+            assert result.failed == 1
+            db.refresh(inbound)
+            state = inbound.metadata_json[CONTEXT_CLOSE_STATE_KEY]
+            if attempt < settings.ai_context_close_max_retries - 1:
+                assert state == "retry"
+                run_at = _parsed(inbound.metadata_json[CONTEXT_CLOSE_DUE_AT_KEY])
+            else:
+                assert state == "failed"
+                assert CONTEXT_CLOSE_DUE_AT_KEY not in inbound.metadata_json
+
+        assert failed_send_actions() == settings.ai_context_close_max_retries
+
+        # Once exhausted, later scheduler runs skip the conversation entirely:
+        # no more failures recorded, no more action rows created.
+        later = close_due_context_sessions(db, now=run_at + timedelta(days=1))
+        assert later.failed == 0
+        assert later.checked == 0
+        assert failed_send_actions() == settings.ai_context_close_max_retries

@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     ai_context_max_characters: int = Field(default=12000, ge=1000, le=100000)
     ai_context_scheduler_interval_seconds: int = Field(default=15, ge=5, le=300)
     ai_context_close_retry_minutes: int = Field(default=5, ge=1, le=60)
+    ai_context_close_max_retries: int = Field(default=5, ge=1, le=20)
 
     knowledge_queue_mode: Literal["redis", "inline"] = "redis"
     knowledge_redis_url: str = Field(default="redis://127.0.0.1:6380/7", repr=False)
