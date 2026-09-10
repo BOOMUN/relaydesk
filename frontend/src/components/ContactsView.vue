@@ -196,6 +196,7 @@ onMounted(loadContacts)
       <div v-if="!contacts.length" class="empty-state"><UserRound :size="28" /><span>{{ locale === 'zh-TW' ? '暫無聯絡人' : '暂无联系人' }}</span></div>
     </section>
 
+    <Transition name="modal">
     <div v-if="selected" class="modal-backdrop" @click.self="selected = null">
       <form class="modal-panel small-modal" @submit.prevent="saveContact">
         <div class="modal-heading">
@@ -208,5 +209,6 @@ onMounted(loadContacts)
         <div class="modal-actions"><button type="button" class="secondary-button" @click="selected = null">{{ locale === 'zh-TW' ? '取消' : '取消' }}</button><button class="primary-button" type="submit">{{ locale === 'zh-TW' ? '儲存' : '保存' }}</button></div>
       </form>
     </div>
+    </Transition>
   </div>
 </template>

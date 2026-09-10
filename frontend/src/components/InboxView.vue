@@ -2537,6 +2537,7 @@ onBeforeUnmount(() => {
       <h2>{{ t('selectConversation') }}</h2>
     </section>
 
+    <Transition name="modal">
     <div v-if="showSimulator" class="modal-backdrop" @click.self="showSimulator = false">
       <form class="modal-panel simulator-modal" @submit.prevent="simulateInbound">
         <div class="modal-heading">
@@ -2559,7 +2560,9 @@ onBeforeUnmount(() => {
         </div>
       </form>
     </div>
+    </Transition>
 
+    <Transition name="modal">
     <div v-if="showIdentityVerification" class="modal-backdrop" @click.self="closeIdentityVerificationModal">
       <form class="modal-panel small-modal identity-verification-modal" @submit.prevent="verifyIdentity">
         <div class="modal-heading">
@@ -2601,7 +2604,9 @@ onBeforeUnmount(() => {
         </div>
       </form>
     </div>
+    </Transition>
 
+    <Transition name="modal">
     <div v-if="channelComposer" class="modal-backdrop" @click.self="channelComposer = null">
       <form class="modal-panel channel-message-modal" @submit.prevent="sendChannelMessage">
         <div class="modal-heading">
@@ -2634,6 +2639,7 @@ onBeforeUnmount(() => {
         <div class="modal-actions"><button type="button" class="secondary-button" @click="channelComposer = null">{{ locale === 'zh-TW' ? '取消' : '取消' }}</button><button class="primary-button" type="submit" :disabled="channelSending"><Send :size="16" />{{ channelSending ? (locale === 'zh-TW' ? '正在傳送' : '正在发送') : (locale === 'zh-TW' ? '傳送' : '发送') }}</button></div>
       </form>
     </div>
+    </Transition>
 
     <Teleport to="body">
       <div

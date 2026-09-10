@@ -510,6 +510,18 @@ onBeforeUnmount(() => {
   background: #ffffffff;
   overflow-wrap: anywhere;
   font-size: 14px;
+  animation: chat-bubble-in 180ms ease-out;
+}
+
+@keyframes chat-bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .chat-turn.user .chat-bubble {

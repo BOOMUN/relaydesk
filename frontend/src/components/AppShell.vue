@@ -93,14 +93,16 @@ const currentTitle = computed(() => items.value.find((item) => item.id === activ
       </header>
 
       <div class="workspace-content" :class="{ 'inbox-workspace': active === 'inbox', 'chat-workspace': active === 'ai-chat' }">
-        <DashboardView v-if="active === 'dashboard'" @open-inbox="active = 'inbox'" />
-        <InboxView v-else-if="active === 'inbox'" :session="props.session" />
-        <ContactsView v-else-if="active === 'contacts'" :session="props.session" />
-        <KnowledgeView v-else-if="active === 'knowledge'" />
-        <ProductPricesView v-else-if="active === 'product-prices'" />
-        <AnalyticsView v-else-if="active === 'analytics'" />
-        <AgentChatView v-else-if="active === 'ai-chat'" />
-        <SettingsView v-else :session="props.session" />
+        <Transition name="page" mode="out-in">
+          <DashboardView v-if="active === 'dashboard'" key="dashboard" @open-inbox="active = 'inbox'" />
+          <InboxView v-else-if="active === 'inbox'" key="inbox" :session="props.session" />
+          <ContactsView v-else-if="active === 'contacts'" key="contacts" :session="props.session" />
+          <KnowledgeView v-else-if="active === 'knowledge'" key="knowledge" />
+          <ProductPricesView v-else-if="active === 'product-prices'" key="product-prices" />
+          <AnalyticsView v-else-if="active === 'analytics'" key="analytics" />
+          <AgentChatView v-else-if="active === 'ai-chat'" key="ai-chat" />
+          <SettingsView v-else key="settings" :session="props.session" />
+        </Transition>
       </div>
     </section>
 

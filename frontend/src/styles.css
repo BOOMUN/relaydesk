@@ -55,6 +55,8 @@ select {
 
 button {
   cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease,
+    color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
 }
 
 button:disabled {
@@ -171,6 +173,12 @@ p {
 .primary-button:hover:not(:disabled) {
   background: var(--green-dark);
   border-color: var(--green-dark);
+}
+
+.primary-button:active:not(:disabled),
+.secondary-button:active:not(:disabled),
+.text-button:active:not(:disabled) {
+  transform: translateY(1px) scale(0.98);
 }
 
 .secondary-button {
@@ -1230,6 +1238,18 @@ p {
   margin-bottom: 15px;
   align-items: flex-start;
   gap: 7px;
+  animation: message-in 180ms ease-out;
+}
+
+@keyframes message-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .message-row.customer {
@@ -6813,7 +6833,8 @@ a,
   font-size: 0.875rem;
   font-weight: 500;
   line-height: 1;
-  transition: color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+  transition: color 140ms ease, background-color 140ms ease, box-shadow 140ms ease,
+    transform 140ms ease;
 }
 
 .nav-button svg {
@@ -6825,6 +6846,7 @@ a,
 .nav-button:hover {
   color: #f2faf7;
   background: rgba(255, 255, 255, 0.06);
+  transform: translateX(2px);
 }
 
 .nav-button:hover svg {
@@ -9015,5 +9037,90 @@ body {
   html {
     /* Keep controls and message text readable instead of shrinking on phones. */
     font-size: 17px;
+  }
+}
+
+/* Motion layer: modal pop, page fade, notice slide-in, reduced-motion support. */
+
+.modal-enter-active {
+  transition: opacity 180ms ease;
+}
+
+.modal-leave-active {
+  transition: opacity 140ms ease;
+}
+
+.modal-enter-from,
+.modal-leave-to {
+  opacity: 0;
+}
+
+.modal-enter-active .modal-panel {
+  transition: opacity 200ms ease, transform 200ms cubic-bezier(0.34, 1.4, 0.64, 1);
+}
+
+.modal-leave-active .modal-panel {
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+
+.modal-enter-from .modal-panel {
+  opacity: 0;
+  transform: translateY(16px) scale(0.97);
+}
+
+.modal-leave-to .modal-panel {
+  opacity: 0;
+  transform: translateY(8px) scale(0.985);
+}
+
+.page-enter-active {
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.page-leave-active {
+  transition: opacity 110ms ease;
+}
+
+.page-enter-from {
+  opacity: 0;
+  transform: translateY(5px);
+}
+
+.page-leave-to {
+  opacity: 0;
+}
+
+.form-error,
+.composer-error,
+.settings-error,
+.page-error,
+.source-error,
+.message-action-error,
+.conversation-notice,
+.retry-notice,
+.handoff-banner,
+.follow-up-banner {
+  animation: notice-in 200ms ease-out;
+}
+
+@keyframes notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

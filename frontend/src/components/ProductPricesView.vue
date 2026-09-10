@@ -315,6 +315,7 @@ onBeforeUnmount(() => {
     </section>
     <div v-if="!filteredProducts.length && sources.length && !loading" class="empty-state"><PackageSearch :size="28" /><span>{{ locale === 'zh-TW' ? '沒有符合條件的商品' : '没有符合条件的商品' }}</span></div>
 
+    <Transition name="modal">
     <div v-if="historyOffer" class="modal-backdrop" @click.self="historyOffer = null">
       <section class="modal-panel price-history-modal">
         <div class="modal-heading"><div><p class="section-kicker">Price history</p><h2>{{ productName(historyOffer.product) }}</h2><p>{{ offerLabel(historyOffer.offer) }}</p></div><button class="icon-button" @click="historyOffer = null"><X :size="19" /></button></div>
@@ -325,5 +326,6 @@ onBeforeUnmount(() => {
         </div>
       </section>
     </div>
+    </Transition>
   </div>
 </template>

@@ -447,6 +447,7 @@ onBeforeUnmount(() => {
       <div v-if="!filtered.length" class="empty-state"><BookOpenText :size="28" /><span>{{ locale === 'zh-TW' ? '暫無符合條件的知識' : '暂无符合条件的知识' }}</span></div>
     </section>
 
+    <Transition name="modal">
     <div v-if="creating" class="modal-backdrop" @click.self="creating = false">
       <form class="modal-panel knowledge-modal" @submit.prevent="saveDocument">
         <div class="modal-heading">
@@ -465,5 +466,6 @@ onBeforeUnmount(() => {
         <div class="modal-actions"><button type="button" class="secondary-button" @click="creating = false">{{ locale === 'zh-TW' ? '取消' : '取消' }}</button><button class="primary-button" type="submit" :disabled="saving">{{ saving ? (locale === 'zh-TW' ? '正在儲存' : '正在保存') : (locale === 'zh-TW' ? '儲存' : '保存') }}</button></div>
       </form>
     </div>
+    </Transition>
   </div>
 </template>

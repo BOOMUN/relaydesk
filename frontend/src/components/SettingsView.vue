@@ -525,6 +525,7 @@ onUnmounted(() => {
       </section>
     </div>
 
+    <Transition name="modal">
     <div v-if="accountModal" class="modal-backdrop" @click.self="accountModal = false">
       <form class="modal-panel small-modal" @submit.prevent="saveAccount">
         <div class="modal-heading">
@@ -560,7 +561,9 @@ onUnmounted(() => {
         </div>
       </form>
     </div>
+    </Transition>
 
+    <Transition name="modal">
     <div v-if="restModal" class="modal-backdrop" @click.self="restModal = false">
       <form class="modal-panel rest-action-modal" @submit.prevent="saveRestEndpoint">
         <div class="modal-heading"><div><p class="section-kicker">REST Action</p><h2>{{ editingRest ? (locale === 'zh-TW' ? '編輯連接器' : '编辑连接器') : (locale === 'zh-TW' ? '新增連接器' : '新增连接器') }}</h2></div><button type="button" class="icon-button" title="關閉" @click="restModal = false"><X :size="19" /></button></div>
@@ -575,7 +578,9 @@ onUnmounted(() => {
         <div class="modal-actions"><button class="secondary-button" type="button" @click="restModal = false">{{ locale === 'zh-TW' ? '取消' : '取消' }}</button><button class="primary-button" type="submit" :disabled="savingRest"><ShieldCheck :size="16" />{{ savingRest ? (locale === 'zh-TW' ? '儲存中' : '保存中') : (locale === 'zh-TW' ? '儲存草稿' : '保存草稿') }}</button></div>
       </form>
     </div>
+    </Transition>
 
+    <Transition name="modal">
     <div v-if="replyModal" class="modal-backdrop" @click.self="replyModal = false">
       <form class="modal-panel small-modal" @submit.prevent="saveQuickReply">
         <div class="modal-heading">
@@ -595,5 +600,6 @@ onUnmounted(() => {
         </div>
       </form>
     </div>
+    </Transition>
   </div>
 </template>
