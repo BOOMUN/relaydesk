@@ -1,5 +1,7 @@
 # AgentDesk
 
+> **用途分类：AI 客服与外贸** · **产品名称：AgentDesk** · **GitHub 仓库名称：relaydesk**
+
 AgentDesk 是一个面向公司自用、为未来多租户 SaaS 预留边界的 WhatsApp 客服平台框架。第一版提供共享收件箱、联系人、知识库、客服分析、人工接管、WhatsApp Web/Meta 通道，以及 LangChain + LangGraph 客服流程。
 
 ## 当前闭环
